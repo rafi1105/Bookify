@@ -7,7 +7,7 @@ Built with Next.js (pages router), React, plain external CSS, Supabase (Postgres
 ## Setup
 
 1. Node.js 22.12 or later, then `npm install`.
-2. In the Supabase SQL editor run `supabase/migrations/20261124120000_bookify_v2_production.sql`, then `supabase/migrations/20261125120000_bookify_live_map.sql` (live map). It is self-contained (it creates every table it needs) and safe to re-run. The older `20261016_init_bookify_schema.sql` and `20261120072108_bookify_hosted_demo.sql` migrations are not required.
+2. In the Supabase SQL editor run `supabase/migrations/20261124120000_bookify_v2_production.sql`, then `supabase/migrations/20261125120000_bookify_live_map.sql` (live map), then `supabase/migrations/20261128120000_bookify_hardening.sql` (rate limiter and payment reconciliation). It is self-contained (it creates every table it needs) and safe to re-run. The older `20261016_init_bookify_schema.sql` and `20261120072108_bookify_hosted_demo.sql` migrations are not required.
 3. Copy `.env.example` to `.env.local` and fill in `SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` and the server-only `SUPABASE_SERVICE_ROLE_KEY`. Set `BOOKIFY_URL` to the site's public origin.
 4. Choose a payment gateway with `PAYMENT_GATEWAY=sslcommerz` (set `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, and `SSLCOMMERZ_SANDBOX=false` only in production) or `PAYMENT_GATEWAY=stripe` (set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and forward `checkout.session.completed` to `/api/payments/stripe-webhook`). SSLCommerz also needs its IPN URL `/api/payments/sslcommerz/ipn` enabled in the merchant panel. With no gateway configured, checkout reports that payment is unavailable.
 5. In Supabase Auth settings, add your site URL to the redirect URLs (used for confirmation and reset e-mails).
@@ -64,6 +64,15 @@ Everything here uses free services. There is no paid traffic or map API.
 | Map tiles (`NEXT_PUBLIC_MAP_TILE_URL`) | Optional | The default, `tile.openstreetmap.org`, is free but only for light use under its [tile usage policy](https://operations.osmfoundation.org/policies/tiles/). Before real traffic, switch to a provider with a free tier, for example **MapTiler**: sign up at <https://cloud.maptiler.com/>, copy your key from **Account → API keys**, then set `NEXT_PUBLIC_MAP_TILE_URL=https://api.maptiler.com/maps/streets-v2/256/{z}/{x}/{y}.png?key=YOUR_KEY` and `NEXT_PUBLIC_MAP_TILE_ATTRIBUTION=© MapTiler © OpenStreetMap contributors`. In MapTiler, restrict the key to your domain, because tile keys are visible in the browser. Check each provider's current free limits before you choose. |
 
 Everything else (Leaflet, the GPS ingest, the stream, incidents and simulated traffic) runs inside Bookify and Supabase, with no other account needed.
+
+## Security and reliability (free, no extra services)
+
+- **Rate limiting** lives in Postgres (`bk_rate_hit`, table `rate_limits`, pruned hourly by pg_cron or by the cron endpoint). It guards PNR lookup (per caller and per PNR), operator registration, search, directions, payment start and seat holds. If the limiter itself fails it lets the request through and logs the error.
+- **Hold cap:** a passenger can keep at most 3 unpaid holds on different trips.
+- **Security headers** (CSP, HSTS, frame, referrer, permissions) are set in `next.config.mjs`. If you add another image, API or font host, add it to the `csp` list there.
+- **Payment reconciliation:** `/api/cron/reconcile-payments` asks SSLCommerz or Stripe about payments that stayed `INITIATED` for more than 5 minutes (lost IPN or webhook) and confirms or fails them, then prunes old counters and GPS fixes. `vercel.json` runs it daily (the free Vercel plan allows daily crons); set `CRON_SECRET` in Vercel. For a faster check, call it with `Authorization: Bearer <CRON_SECRET>` from any free scheduler such as cron-job.org.
+- **Calendar:** a confirmed ticket has an "Add to calendar" button (.ics file with a 3-hour reminder).
+- **CI:** `.github/workflows/ci.yml` runs lint, tests and build on every pull request. `.gitattributes` keeps line endings as LF.
 
 ## Quality gates
 

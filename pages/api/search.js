@@ -1,8 +1,10 @@
 import { route, text, isoDate, HttpError } from '../../src/server/http.js';
 import { db, unwrap } from '../../src/server/db.js';
+import { rateLimit } from '../../src/server/rateLimit.js';
 
 export default route({
   async GET(req, res) {
+    await rateLimit(req, 'search', { limit: 120, windowSeconds: 60 });
     const from = text(req.query.from, { max: 100, label: 'From' });
     const to = text(req.query.to, { max: 100, label: 'To' });
     const date = isoDate(req.query.date);

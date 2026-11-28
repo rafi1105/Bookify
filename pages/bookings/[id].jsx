@@ -2,12 +2,13 @@ import Head from 'next/head';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Printer } from 'lucide-react';
+import { CalendarPlus, Printer } from 'lucide-react';
 import RequireAuth from '../../src/components/RequireAuth.jsx';
 import TicketView from '../../src/components/TicketView.jsx';
 import { Alert, Button, ErrorState, Field, PageHeader, Skeleton } from '../../src/components/ui.jsx';
 import { api } from '../../src/lib/api.js';
 import { formatBDT } from '../../src/lib/format.js';
+import { downloadCalendar } from '../../src/lib/ics.js';
 
 function Booking({ id, justPaid }) {
   const [state, setState] = useState({ loading: true, error: null, booking: null });
@@ -56,7 +57,12 @@ function Booking({ id, justPaid }) {
     <>
       <Head><title>Ticket {b.pnr} · Bookify</title></Head>
       <PageHeader title={b.status === 'CONFIRMED' ? 'Your ticket' : 'Booking'} subtitle={`PNR ${b.pnr}`}
-        actions={b.status === 'CONFIRMED' && <Button variant="secondary" className="no-print" onClick={() => window.print()}><Printer size={16} aria-hidden="true" /> Print / save as PDF</Button>} />
+        actions={b.status === 'CONFIRMED' && (
+          <span className="row no-print">
+            <Button variant="secondary" onClick={() => downloadCalendar(b)}><CalendarPlus size={16} aria-hidden="true" /> Add to calendar</Button>
+            <Button variant="secondary" onClick={() => window.print()}><Printer size={16} aria-hidden="true" /> Print / save as PDF</Button>
+          </span>
+        )} />
       <div className="container stack narrow-wide">
         {justPaid && b.status === 'CONFIRMED' && <Alert kind="ok">Payment received. Your seats are confirmed and your ticket is ready.</Alert>}
         {waiting && <Alert kind="info">We are confirming your payment. This page updates automatically; please do not pay again.</Alert>}

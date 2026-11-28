@@ -45,6 +45,25 @@ export async function createCheckout({ reference, amount, booking, siteUrl }) {
   return { url: body.GatewayPageURL };
 }
 
+// Ask SSLCommerz what happened to a transaction we started (used when the IPN never arrived).
+// Returns { state: 'paid', verified } | { state: 'failed' } | { state: 'pending' }.
+export async function lookup(reference) {
+  const url = `${host()}/validator/api/merchantTransIDvalidationAPI.php?` + new URLSearchParams({
+    tran_id: reference, store_id: process.env.SSLCOMMERZ_STORE_ID, store_passwd: process.env.SSLCOMMERZ_STORE_PASSWORD, format: 'json',
+  });
+  const response = await fetch(url);
+  if (!response.ok) return { state: 'pending' };
+  const body = await response.json().catch(() => null);
+  const rows = Array.isArray(body?.element) ? body.element : [];
+  const paid = rows.find((r) => ['VALID', 'VALIDATED'].includes(r.status));
+  if (paid) {
+    const verified = await validate(paid.val_id);
+    return verified ? { state: 'paid', verified } : { state: 'pending' };
+  }
+  if (rows.length && rows.every((r) => ['FAILED', 'CANCELLED', 'EXPIRED', 'UNATTEMPTED'].includes(r.status))) return { state: 'failed' };
+  return { state: 'pending' };
+}
+
 // Server-to-server validation of a callback. Never trust the browser post on its own.
 export async function validate(valId) {
   if (!valId) return null;

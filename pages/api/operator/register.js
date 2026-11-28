@@ -2,10 +2,12 @@ import { route, text, HttpError } from '../../../src/server/http.js';
 import { db } from '../../../src/server/db.js';
 import { createVendor } from '../../../src/server/vendors.js';
 import { EMAIL_RE } from '../../../src/lib/validate.js';
+import { rateLimit } from '../../../src/server/rateLimit.js';
 
 // Operator sign-up: e-mail, password and company name only. No e-mail verification, no approval.
 export default route({
   async POST(req) {
+    await rateLimit(req, 'operator-register', { limit: 5, windowSeconds: 3600 });
     const company = text(req.body?.companyName, { min: 2, max: 150, label: 'Company name' });
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
