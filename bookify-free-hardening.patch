@@ -1,0 +1,695 @@
+From c6f8606d3f3ecfe17c7ac4a214b9e832e8e3a453 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 28 Nov 2026 07:01:45 +0000
+Subject: [PATCH] Add free hardening: Postgres rate limiter, security headers,
+ payment reconciliation
+
+- bk_rate_hit limiter (migration 20261128120000) guarding PNR lookup, operator register,
+  search, directions, pay and seat holds; cap of 3 unpaid holds per passenger
+- CSP, HSTS and other security headers in next.config.mjs
+- Payment reconciliation cron for lost SSLCommerz IPN / Stripe webhooks, plus pruning
+- Add-to-calendar (.ics) for confirmed tickets
+- .gitattributes (LF), GitHub Actions CI, vercel.json daily cron, tests and README
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011vwUDVhFcuTJVsfbn3SKEM
+---
+ .gitattributes                                |  8 ++
+ .github/workflows/ci.yml                      | 21 +++++
+ README.md                                     | 11 ++-
+ next.config.mjs                               | 29 +++++++
+ pages/api/bookings/[id]/pay.js                |  2 +
+ pages/api/bookings/lookup.js                  |  4 +
+ pages/api/cron/reconcile-payments.js          | 13 +++
+ pages/api/directions.js                       |  2 +
+ pages/api/operator/register.js                |  2 +
+ pages/api/search.js                           |  2 +
+ pages/api/trips/[id]/hold.js                  | 10 +++
+ pages/bookings/[id].jsx                       | 10 ++-
+ src/lib/ics.js                                | 40 +++++++++
+ src/server/gateways/sslcommerz.js             | 19 +++++
+ src/server/gateways/stripe.js                 | 14 ++++
+ src/server/rateLimit.js                       | 24 ++++++
+ src/server/reconcile.js                       | 46 +++++++++++
+ .../20261128120000_bookify_hardening.sql      | 81 +++++++++++++++++++
+ test/hardening.test.js                        | 51 ++++++++++++
+ test/helpers.js                               |  3 +-
+ vercel.json                                   |  5 ++
+ 21 files changed, 393 insertions(+), 4 deletions(-)
+ create mode 100644 .gitattributes
+ create mode 100644 .github/workflows/ci.yml
+ create mode 100644 pages/api/cron/reconcile-payments.js
+ create mode 100644 src/lib/ics.js
+ create mode 100644 src/server/rateLimit.js
+ create mode 100644 src/server/reconcile.js
+ create mode 100644 supabase/migrations/20261128120000_bookify_hardening.sql
+ create mode 100644 test/hardening.test.js
+ create mode 100644 vercel.json
+
+diff --git a/.gitattributes b/.gitattributes
+new file mode 100644
+index 0000000..e9f1475
+--- /dev/null
++++ b/.gitattributes
+@@ -0,0 +1,8 @@
++* text=auto eol=lf
++*.png binary
++*.jpg binary
++*.jpeg binary
++*.webp binary
++*.ico binary
++*.docx binary
++*.pptx binary
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000..8b6ae99
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,21 @@
++name: CI
++on:
++  pull_request:
++  push:
++    branches: [main, master]
++jobs:
++  check:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 22
++          cache: npm
++      - run: npm ci
++      - run: npm run lint
++      - run: npm test
++      - run: npm run build
++        env:
++          NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
++          NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder
+diff --git a/README.md b/README.md
+index 71ca4b7..e8f789d 100644
+--- a/README.md
++++ b/README.md
+@@ -7,7 +7,7 @@ Built with Next.js (pages router), React, plain external CSS, Supabase (Postgres
+ ## Setup
+ 
+ 1. Node.js 22.12 or later, then `npm install`.
+-2. In the Supabase SQL editor run `supabase/migrations/20261124120000_bookify_v2_production.sql`, then `supabase/migrations/20261125120000_bookify_live_map.sql` (live map). It is self-contained (it creates every table it needs) and safe to re-run. The older `20261016_init_bookify_schema.sql` and `20261120072108_bookify_hosted_demo.sql` migrations are not required.
++2. In the Supabase SQL editor run `supabase/migrations/20261124120000_bookify_v2_production.sql`, then `supabase/migrations/20261125120000_bookify_live_map.sql` (live map), then `supabase/migrations/20261128120000_bookify_hardening.sql` (rate limiter and payment reconciliation). It is self-contained (it creates every table it needs) and safe to re-run. The older `20261016_init_bookify_schema.sql` and `20261120072108_bookify_hosted_demo.sql` migrations are not required.
+ 3. Copy `.env.example` to `.env.local` and fill in `SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` and the server-only `SUPABASE_SERVICE_ROLE_KEY`. Set `BOOKIFY_URL` to the site's public origin.
+ 4. Choose a payment gateway with `PAYMENT_GATEWAY=sslcommerz` (set `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, and `SSLCOMMERZ_SANDBOX=false` only in production) or `PAYMENT_GATEWAY=stripe` (set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and forward `checkout.session.completed` to `/api/payments/stripe-webhook`). SSLCommerz also needs its IPN URL `/api/payments/sslcommerz/ipn` enabled in the merchant panel. With no gateway configured, checkout reports that payment is unavailable.
+ 5. In Supabase Auth settings, add your site URL to the redirect URLs (used for confirmation and reset e-mails).
+@@ -65,6 +65,15 @@ Everything here uses free services. There is no paid traffic or map API.
+ 
+ Everything else (Leaflet, the GPS ingest, the stream, incidents and simulated traffic) runs inside Bookify and Supabase, with no other account needed.
+ 
++## Security and reliability (free, no extra services)
++
++- **Rate limiting** lives in Postgres (`bk_rate_hit`, table `rate_limits`, pruned hourly by pg_cron or by the cron endpoint). It guards PNR lookup (per caller and per PNR), operator registration, search, directions, payment start and seat holds. If the limiter itself fails it lets the request through and logs the error.
++- **Hold cap:** a passenger can keep at most 3 unpaid holds on different trips.
++- **Security headers** (CSP, HSTS, frame, referrer, permissions) are set in `next.config.mjs`. If you add another image, API or font host, add it to the `csp` list there.
++- **Payment reconciliation:** `/api/cron/reconcile-payments` asks SSLCommerz or Stripe about payments that stayed `INITIATED` for more than 5 minutes (lost IPN or webhook) and confirms or fails them, then prunes old counters and GPS fixes. `vercel.json` runs it daily (the free Vercel plan allows daily crons); set `CRON_SECRET` in Vercel. For a faster check, call it with `Authorization: Bearer <CRON_SECRET>` from any free scheduler such as cron-job.org.
++- **Calendar:** a confirmed ticket has an "Add to calendar" button (.ics file with a 3-hour reminder).
++- **CI:** `.github/workflows/ci.yml` runs lint, tests and build on every pull request. `.gitattributes` keeps line endings as LF.
++
+ ## Quality gates
+ 
+ `npm test` runs the migration, booking lifecycle (hold conflicts, expiry, payment idempotency, amount mismatch, refunds, trip cancellation, overlap), layout and live map tests (road routing fallbacks, simulated traffic, GPS versus simulated positions, "via" search) against an embedded Postgres. `npm run lint` and `npm run build` must also pass.
+diff --git a/next.config.mjs b/next.config.mjs
+index 2d66af6..26ce52f 100644
+--- a/next.config.mjs
++++ b/next.config.mjs
+@@ -2,8 +2,37 @@ import { dirname } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ 
+ /** @type {import('next').NextConfig} */
++const isDev = process.env.NODE_ENV !== 'production';
++
++// Content Security Policy. Next.js needs inline scripts without a nonce; everything else is locked to
++// this site, Supabase, Google Fonts and map tiles (any https image host so a tile provider can be swapped).
++const csp = [
++  "default-src 'self'",
++  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''}`,
++  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
++  "font-src 'self' https://fonts.gstatic.com data:",
++  "img-src 'self' data: blob: https:",
++  `connect-src 'self' https://*.supabase.co wss://*.supabase.co${isDev ? ' ws: http:' : ''}`,
++  "object-src 'none'",
++  "base-uri 'self'",
++  "form-action 'self' https://*.sslcommerz.com https://checkout.stripe.com",
++  "frame-ancestors 'none'",
++].join('; ');
++
++const securityHeaders = [
++  { key: 'Content-Security-Policy', value: csp },
++  { key: 'X-Frame-Options', value: 'DENY' },
++  { key: 'X-Content-Type-Options', value: 'nosniff' },
++  { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
++  { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(self), payment=()' },
++  { key: 'Strict-Transport-Security', value: 'max-age=63072000; includeSubDomains' },
++];
++
+ const nextConfig = {
+   reactStrictMode: true,
++  async headers() {
++    return [{ source: '/:path*', headers: securityHeaders }];
++  },
+   poweredByHeader: false,
+   // Pin the project root so a package-lock.json in a parent folder is not picked up.
+   turbopack: { root: dirname(fileURLToPath(import.meta.url)) },
+diff --git a/pages/api/bookings/[id]/pay.js b/pages/api/bookings/[id]/pay.js
+index fd6d7a8..75eeb9f 100644
+--- a/pages/api/bookings/[id]/pay.js
++++ b/pages/api/bookings/[id]/pay.js
+@@ -1,11 +1,13 @@
+ import { route, uuid, HttpError } from '../../../../src/server/http.js';
+ import { requireUser } from '../../../../src/server/auth.js';
+ import { db, unwrap } from '../../../../src/server/db.js';
++import { rateLimit } from '../../../../src/server/rateLimit.js';
+ import { activeGateway, siteUrl } from '../../../../src/server/gateways/index.js';
+ 
+ export default route({
+   async POST(req) {
+     const user = await requireUser(req);
++    await rateLimit(req, 'pay', { limit: 20, windowSeconds: 600, key: user.id });
+     const gateway = activeGateway();
+     if (!gateway) throw new HttpError(503, 'Online payment is not available right now. Please try again later.');
+     const bookingId = uuid(req.query.id, 'Booking');
+diff --git a/pages/api/bookings/lookup.js b/pages/api/bookings/lookup.js
+index bb63f80..a2ccc9e 100644
+--- a/pages/api/bookings/lookup.js
++++ b/pages/api/bookings/lookup.js
+@@ -1,11 +1,15 @@
+ import { route, text } from '../../../src/server/http.js';
+ import { loadBooking } from '../../../src/server/bookings.js';
++import { rateLimit } from '../../../src/server/rateLimit.js';
+ 
+ // Guest lookup: PNR + the mobile number used at booking. View and print only.
+ export default route({
+   async POST(req) {
++    // Brute-force guard: per caller, and per PNR so a botnet cannot guess one phone number.
++    await rateLimit(req, 'lookup-ip', { limit: 15, windowSeconds: 600 });
+     const pnr = text(req.body?.pnr, { min: 6, max: 12, label: 'PNR' });
+     const phone = text(req.body?.phone, { min: 10, max: 16, label: 'Mobile number' });
++    await rateLimit(req, 'lookup-pnr', { limit: 8, windowSeconds: 3600, key: pnr.toUpperCase() });
+     const booking = await loadBooking({ pnr, phone });
+     return booking;
+   },
+diff --git a/pages/api/cron/reconcile-payments.js b/pages/api/cron/reconcile-payments.js
+new file mode 100644
+index 0000000..bf5c752
+--- /dev/null
++++ b/pages/api/cron/reconcile-payments.js
+@@ -0,0 +1,13 @@
++import { route, HttpError } from '../../../src/server/http.js';
++import { reconcilePayments, housekeeping } from '../../../src/server/reconcile.js';
++
++// Run daily (vercel.json) or more often from any free scheduler with Authorization: Bearer <CRON_SECRET>.
++// Confirms or fails payments whose gateway callback was lost, then prunes old counters and GPS fixes.
++export default route({
++  async GET(req) {
++    const secret = process.env.CRON_SECRET;
++    if (!secret || req.headers.authorization !== `Bearer ${secret}`) throw new HttpError(401, 'Not authorised');
++    const payments = await reconcilePayments();
++    return { payments, housekeeping: await housekeeping() };
++  },
++});
+diff --git a/pages/api/directions.js b/pages/api/directions.js
+index 9193614..1a5594c 100644
+--- a/pages/api/directions.js
++++ b/pages/api/directions.js
+@@ -1,9 +1,11 @@
+ import { route, text, HttpError } from '../../src/server/http.js';
+ import { roadBetween } from '../../src/server/geo.js';
++import { rateLimit } from '../../src/server/rateLimit.js';
+ 
+ // Public: the road route between two cities for the search page map (cached per city pair).
+ export default route({
+   async GET(req, res) {
++    await rateLimit(req, 'directions', { limit: 60, windowSeconds: 600 });
+     const from = text(req.query.from, { max: 100, label: 'From' });
+     const to = text(req.query.to, { max: 100, label: 'To' });
+     const road = await roadBetween([from, to]);
+diff --git a/pages/api/operator/register.js b/pages/api/operator/register.js
+index 0ede11d..904cb9d 100644
+--- a/pages/api/operator/register.js
++++ b/pages/api/operator/register.js
+@@ -2,10 +2,12 @@ import { route, text, HttpError } from '../../../src/server/http.js';
+ import { db } from '../../../src/server/db.js';
+ import { createVendor } from '../../../src/server/vendors.js';
+ import { EMAIL_RE } from '../../../src/lib/validate.js';
++import { rateLimit } from '../../../src/server/rateLimit.js';
+ 
+ // Operator sign-up: e-mail, password and company name only. No e-mail verification, no approval.
+ export default route({
+   async POST(req) {
++    await rateLimit(req, 'operator-register', { limit: 5, windowSeconds: 3600 });
+     const company = text(req.body?.companyName, { min: 2, max: 150, label: 'Company name' });
+     const email = String(req.body?.email || '').trim().toLowerCase();
+     const password = String(req.body?.password || '');
+diff --git a/pages/api/search.js b/pages/api/search.js
+index 79c0f04..6f2494f 100644
+--- a/pages/api/search.js
++++ b/pages/api/search.js
+@@ -1,8 +1,10 @@
+ import { route, text, isoDate, HttpError } from '../../src/server/http.js';
+ import { db, unwrap } from '../../src/server/db.js';
++import { rateLimit } from '../../src/server/rateLimit.js';
+ 
+ export default route({
+   async GET(req, res) {
++    await rateLimit(req, 'search', { limit: 120, windowSeconds: 60 });
+     const from = text(req.query.from, { max: 100, label: 'From' });
+     const to = text(req.query.to, { max: 100, label: 'To' });
+     const date = isoDate(req.query.date);
+diff --git a/pages/api/trips/[id]/hold.js b/pages/api/trips/[id]/hold.js
+index 989d22d..5a4d434 100644
+--- a/pages/api/trips/[id]/hold.js
++++ b/pages/api/trips/[id]/hold.js
+@@ -1,13 +1,23 @@
+ import { route, uuid, HttpError } from '../../../../src/server/http.js';
+ import { requireUser } from '../../../../src/server/auth.js';
+ import { db, unwrap } from '../../../../src/server/db.js';
++import { rateLimit } from '../../../../src/server/rateLimit.js';
++
++// A passenger may keep at most this many unpaid holds on different trips at once.
++const MAX_OPEN_HOLDS = 3;
+ 
+ export default route({
+   async POST(req) {
+     const user = await requireUser(req);
++    await rateLimit(req, 'hold', { limit: 30, windowSeconds: 600, key: user.id });
+     const trip = uuid(req.query.id, 'Trip');
+     const seats = req.body?.seats;
+     if (!Array.isArray(seats) || seats.some((s) => typeof s !== 'string' || s.length > 10)) throw new HttpError(400, 'Choose your seats');
++    // Stops one account from locking up many trips. Re-holding the same trip replaces its old hold.
++    const open = unwrap(await db().from('bookings').select('trip_id').eq('user_id', user.id).eq('status', 'PENDING_PAYMENT').gt('expires_at', new Date().toISOString()));
++    if (!open.some((b) => b.trip_id === trip) && open.length >= MAX_OPEN_HOLDS) {
++      throw new HttpError(409, `You already have ${MAX_OPEN_HOLDS} unpaid seat holds. Pay for or release one first.`);
++    }
+     const booking = unwrap(await db().rpc('bk_hold_seats', {
+       p_user: user.id, p_trip: trip, p_seats: seats,
+       p_boarding: uuid(req.body?.boardingId, 'Boarding point'), p_dropping: uuid(req.body?.droppingId, 'Dropping point'),
+diff --git a/pages/bookings/[id].jsx b/pages/bookings/[id].jsx
+index 85f292b..60d2d10 100644
+--- a/pages/bookings/[id].jsx
++++ b/pages/bookings/[id].jsx
+@@ -2,12 +2,13 @@ import Head from 'next/head';
+ import Link from 'next/link';
+ import { useRouter } from 'next/router';
+ import { useCallback, useEffect, useRef, useState } from 'react';
+-import { Printer } from 'lucide-react';
++import { CalendarPlus, Printer } from 'lucide-react';
+ import RequireAuth from '../../src/components/RequireAuth.jsx';
+ import TicketView from '../../src/components/TicketView.jsx';
+ import { Alert, Button, ErrorState, Field, PageHeader, Skeleton } from '../../src/components/ui.jsx';
+ import { api } from '../../src/lib/api.js';
+ import { formatBDT } from '../../src/lib/format.js';
++import { downloadCalendar } from '../../src/lib/ics.js';
+ 
+ function Booking({ id, justPaid }) {
+   const [state, setState] = useState({ loading: true, error: null, booking: null });
+@@ -56,7 +57,12 @@ function Booking({ id, justPaid }) {
+     <>
+       <Head><title>Ticket {b.pnr} · Bookify</title></Head>
+       <PageHeader title={b.status === 'CONFIRMED' ? 'Your ticket' : 'Booking'} subtitle={`PNR ${b.pnr}`}
+-        actions={b.status === 'CONFIRMED' && <Button variant="secondary" className="no-print" onClick={() => window.print()}><Printer size={16} aria-hidden="true" /> Print / save as PDF</Button>} />
++        actions={b.status === 'CONFIRMED' && (
++          <span className="row no-print">
++            <Button variant="secondary" onClick={() => downloadCalendar(b)}><CalendarPlus size={16} aria-hidden="true" /> Add to calendar</Button>
++            <Button variant="secondary" onClick={() => window.print()}><Printer size={16} aria-hidden="true" /> Print / save as PDF</Button>
++          </span>
++        )} />
+       <div className="container stack narrow-wide">
+         {justPaid && b.status === 'CONFIRMED' && <Alert kind="ok">Payment received. Your seats are confirmed and your ticket is ready.</Alert>}
+         {waiting && <Alert kind="info">We are confirming your payment. This page updates automatically; please do not pay again.</Alert>}
+diff --git a/src/lib/ics.js b/src/lib/ics.js
+new file mode 100644
+index 0000000..3d80a31
+--- /dev/null
++++ b/src/lib/ics.js
+@@ -0,0 +1,40 @@
++// Calendar file (.ics) for a confirmed ticket. Pure functions so they can be unit tested.
++const stamp = (iso) => new Date(iso).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
++const esc = (s) => String(s ?? '').replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/([,;])/g, '\\$1');
++
++// RFC 5545 lines must be at most 75 octets; fold longer ones with CRLF + space.
++function fold(line) {
++  const out = [];
++  let rest = line;
++  while (rest.length > 74) { out.push(rest.slice(0, 74)); rest = ' ' + rest.slice(74); }
++  out.push(rest);
++  return out.join('\r\n');
++}
++
++export function ticketCalendar(booking) {
++  const t = booking.trip;
++  const lines = [
++    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Bookify//Ticket//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
++    'BEGIN:VEVENT',
++    `UID:${booking.pnr}@bookify`,
++    `DTSTAMP:${stamp(booking.confirmedAt || t.departureAt)}`,
++    `DTSTART:${stamp(t.departureAt)}`,
++    `DTEND:${stamp(t.arrivalAt)}`,
++    `SUMMARY:${esc(`Bus ${t.origin} to ${t.destination} (${t.operator})`)}`,
++    `LOCATION:${esc(booking.boarding ? `${booking.boarding.name}${booking.boarding.address ? ', ' + booking.boarding.address : ''}` : t.origin)}`,
++    `DESCRIPTION:${esc(`PNR ${booking.pnr}. Seats ${booking.seats.map((s) => s.seat).join(', ')}. Arrive 20 minutes early with a photo ID.`)}`,
++    'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Your bus leaves in 3 hours', 'TRIGGER:-PT3H', 'END:VALARM',
++    'END:VEVENT', 'END:VCALENDAR',
++  ];
++  return lines.map(fold).join('\r\n') + '\r\n';
++}
++
++export function downloadCalendar(booking) {
++  const blob = new Blob([ticketCalendar(booking)], { type: 'text/calendar;charset=utf-8' });
++  const url = URL.createObjectURL(blob);
++  const a = document.createElement('a');
++  a.href = url;
++  a.download = `bookify-${booking.pnr}.ics`;
++  a.click();
++  setTimeout(() => URL.revokeObjectURL(url), 1000);
++}
+diff --git a/src/server/gateways/sslcommerz.js b/src/server/gateways/sslcommerz.js
+index 5b2def2..d29cd08 100644
+--- a/src/server/gateways/sslcommerz.js
++++ b/src/server/gateways/sslcommerz.js
+@@ -45,6 +45,25 @@ export async function createCheckout({ reference, amount, booking, siteUrl }) {
+   return { url: body.GatewayPageURL };
+ }
+ 
++// Ask SSLCommerz what happened to a transaction we started (used when the IPN never arrived).
++// Returns { state: 'paid', verified } | { state: 'failed' } | { state: 'pending' }.
++export async function lookup(reference) {
++  const url = `${host()}/validator/api/merchantTransIDvalidationAPI.php?` + new URLSearchParams({
++    tran_id: reference, store_id: process.env.SSLCOMMERZ_STORE_ID, store_passwd: process.env.SSLCOMMERZ_STORE_PASSWORD, format: 'json',
++  });
++  const response = await fetch(url);
++  if (!response.ok) return { state: 'pending' };
++  const body = await response.json().catch(() => null);
++  const rows = Array.isArray(body?.element) ? body.element : [];
++  const paid = rows.find((r) => ['VALID', 'VALIDATED'].includes(r.status));
++  if (paid) {
++    const verified = await validate(paid.val_id);
++    return verified ? { state: 'paid', verified } : { state: 'pending' };
++  }
++  if (rows.length && rows.every((r) => ['FAILED', 'CANCELLED', 'EXPIRED', 'UNATTEMPTED'].includes(r.status))) return { state: 'failed' };
++  return { state: 'pending' };
++}
++
+ // Server-to-server validation of a callback. Never trust the browser post on its own.
+ export async function validate(valId) {
+   if (!valId) return null;
+diff --git a/src/server/gateways/stripe.js b/src/server/gateways/stripe.js
+index d568ff1..183f44f 100644
+--- a/src/server/gateways/stripe.js
++++ b/src/server/gateways/stripe.js
+@@ -11,6 +11,18 @@ export function client() {
+   return new Stripe(process.env.STRIPE_SECRET_KEY);
+ }
+ 
++// Find what Stripe knows about a reference (used when the webhook never arrived).
++export async function lookup(reference) {
++  if (!/^[A-Z0-9-]{4,40}$/i.test(reference)) return { state: 'pending' };
++  const found = await client().paymentIntents.search({ query: `metadata['reference']:'${reference}'`, limit: 5 });
++  const done = found.data.find((p) => p.status === 'succeeded');
++  if (done) {
++    return { state: 'paid', verified: { reference, amount: done.amount_received / 100, currency: String(done.currency).toUpperCase(), transaction: done.id, payload: { id: done.id, via: 'reconcile' } } };
++  }
++  if (found.data.length && found.data.every((p) => p.status === 'canceled')) return { state: 'failed' };
++  return { state: 'pending' };
++}
++
+ export async function createCheckout({ reference, amount, booking, siteUrl, expiresAt }) {
+   const expires = Math.max(Math.floor(new Date(expiresAt).getTime() / 1000), Math.floor(Date.now() / 1000) + 1800);
+   const session = await client().checkout.sessions.create({
+@@ -22,6 +34,8 @@ export async function createCheckout({ reference, amount, booking, siteUrl, expi
+       price_data: { currency: 'bdt', unit_amount: Math.round(amount * 100), product_data: { name: `Bus ticket ${booking.pnr}` } },
+     }],
+     metadata: { reference, booking: booking.id },
++    // Lets reconciliation find the payment by reference if the webhook is lost.
++    payment_intent_data: { metadata: { reference } },
+     success_url: `${siteUrl}/bookings/${booking.id}?paid=1`,
+     cancel_url: `${siteUrl}/checkout/${booking.id}`,
+     expires_at: Math.min(expires, Math.floor(Date.now() / 1000) + 86000),
+diff --git a/src/server/rateLimit.js b/src/server/rateLimit.js
+new file mode 100644
+index 0000000..5c02950
+--- /dev/null
++++ b/src/server/rateLimit.js
+@@ -0,0 +1,24 @@
++import { db } from './db.js';
++import { HttpError } from './http.js';
++
++// Caller address. Vercel and most proxies put the real client first in x-forwarded-for.
++export function clientIp(req) {
++  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
++  return forwarded || req.headers['x-real-ip'] || req.socket?.remoteAddress || 'unknown';
++}
++
++// Fixed-window limiter stored in Postgres (bk_rate_hit). Throws HTTP 429 when the bucket is over its
++// limit. It fails open: if the database call itself breaks, the request is allowed and the error logged,
++// so a limiter outage never takes bookings down.
++export async function rateLimit(req, name, { limit, windowSeconds, key } = {}) {
++  const who = key || clientIp(req);
++  let allowed = true;
++  try {
++    const { data, error } = await db().rpc('bk_rate_hit', { p_bucket: `${name}:${who}`, p_limit: limit, p_window_seconds: windowSeconds });
++    if (error) throw new Error(error.message);
++    allowed = data !== false;
++  } catch (error) {
++    console.error('Rate limiter unavailable', error.message);
++  }
++  if (!allowed) throw new HttpError(429, 'Too many requests. Please wait a few minutes and try again.');
++}
+diff --git a/src/server/reconcile.js b/src/server/reconcile.js
+new file mode 100644
+index 0000000..aa1005c
+--- /dev/null
++++ b/src/server/reconcile.js
+@@ -0,0 +1,46 @@
++import { db, unwrap } from './db.js';
++import * as sslcommerz from './gateways/sslcommerz.js';
++import * as stripe from './gateways/stripe.js';
++
++const ADAPTERS = { SSLCOMMERZ: sslcommerz, STRIPE: stripe };
++
++// Settle payments whose IPN or webhook never reached us. For every payment still INITIATED after a few
++// minutes, ask the gateway: confirm the booking if it was paid (bk_confirm_payment re-checks amount and
++// currency and is idempotent), mark it failed if the gateway says so, leave it alone if undecided.
++// `adapters` is injectable for tests.
++export async function reconcilePayments({ adapters = ADAPTERS, minAgeMinutes = 5, limit = 25 } = {}) {
++  const stale = unwrap(await db().rpc('bk_stale_payments', { p_min_age_minutes: minAgeMinutes, p_limit: limit }));
++  const summary = { checked: stale.length, confirmed: 0, failed: 0, pending: 0, errors: 0 };
++  for (const p of stale) {
++    const adapter = adapters[p.method];
++    if (!adapter?.lookup || (adapter.configured && !adapter.configured())) { summary.pending += 1; continue; }
++    try {
++      const result = await adapter.lookup(p.reference);
++      if (result.state === 'paid') {
++        const v = result.verified;
++        unwrap(await db().rpc('bk_confirm_payment', {
++          p_reference: v.reference, p_amount: v.amount, p_currency: v.currency, p_transaction: v.transaction, p_payload: v.payload,
++        }));
++        summary.confirmed += 1;
++      } else if (result.state === 'failed') {
++        unwrap(await db().rpc('bk_fail_payment', { p_reference: p.reference, p_payload: { via: 'reconcile' } }));
++        summary.failed += 1;
++      } else {
++        summary.pending += 1;
++      }
++    } catch (error) {
++      summary.errors += 1;
++      console.error('Payment reconciliation failed for', p.reference, error.message);
++    }
++  }
++  return summary;
++}
++
++// Housekeeping that pg_cron normally does; harmless to run twice.
++export async function housekeeping() {
++  const out = {};
++  for (const fn of ['bk_prune_rate_limits', 'bk_prune_positions']) {
++    try { out[fn] = unwrap(await db().rpc(fn)); } catch (error) { out[fn] = `skipped: ${error.message}`; }
++  }
++  return out;
++}
+diff --git a/supabase/migrations/20261128120000_bookify_hardening.sql b/supabase/migrations/20261128120000_bookify_hardening.sql
+new file mode 100644
+index 0000000..37a90ee
+--- /dev/null
++++ b/supabase/migrations/20261128120000_bookify_hardening.sql
+@@ -0,0 +1,81 @@
++-- Bookify hardening: a Postgres rate limiter, payment reconciliation and housekeeping.
++-- Free-tier friendly (no extra services, tiny tables). Safe to re-run. Apply after
++-- 20261124120000_bookify_v2_production.sql and 20261125120000_bookify_live_map.sql.
++
++-- 1. Rate limiter (fixed window counters) --------------------------------------------
++create table if not exists public.rate_limits (
++  bucket text not null,
++  window_start timestamptz not null,
++  hits integer not null default 0,
++  primary key (bucket, window_start)
++);
++alter table public.rate_limits enable row level security;
++revoke all on public.rate_limits from anon, authenticated;
++grant all on public.rate_limits to service_role;
++
++-- Count one hit for the bucket. Returns true while the caller is within p_limit hits per window.
++create or replace function public.bk_rate_hit(p_bucket text, p_limit integer, p_window_seconds integer)
++returns boolean language plpgsql security definer set search_path = '' as $$
++declare
++  w timestamptz;
++  n integer;
++begin
++  if p_limit < 1 or p_window_seconds < 1 then
++    raise exception 'invalid rate limit' using errcode = 'BK400';
++  end if;
++  w := to_timestamp(floor(extract(epoch from now()) / p_window_seconds) * p_window_seconds);
++  insert into public.rate_limits as r (bucket, window_start, hits)
++  values (left(p_bucket, 200), w, 1)
++  on conflict (bucket, window_start) do update set hits = r.hits + 1
++  returning r.hits into n;
++  return n <= p_limit;
++end
++$$;
++
++-- Counters older than a day are useless; keep the table tiny.
++create or replace function public.bk_prune_rate_limits()
++returns int language sql security definer set search_path = '' as $$
++  with gone as (delete from public.rate_limits where window_start < now() - interval '1 day' returning 1)
++  select count(*)::int from gone
++$$;
++
++-- 2. Payment reconciliation ----------------------------------------------------------
++-- Payments that were started a while ago and never reported back (lost IPN or webhook).
++-- The server asks the gateway about each one and confirms or fails it.
++create or replace function public.bk_stale_payments(p_min_age_minutes integer default 5, p_limit integer default 25)
++returns table (reference text, method text, booking_id uuid, amount numeric)
++language sql stable security definer set search_path = '' as $$
++  select p.gateway_session_id, p.payment_method::text, p.booking_id, p.amount
++  from public.payments p
++  where p.status = 'INITIATED' and p.gateway_session_id is not null
++    and p.updated_at < now() - make_interval(mins => greatest(p_min_age_minutes, 1))
++    and p.updated_at > now() - interval '2 days'
++  order by p.updated_at
++  limit least(greatest(p_limit, 1), 100)
++$$;
++
++-- 3. Housekeeping --------------------------------------------------------------------
++do $$
++begin
++  create extension if not exists pg_cron;
++  perform cron.unschedule(jobid) from cron.job where jobname in ('bookify-prune-rate-limits', 'bookify-prune-positions');
++  perform cron.schedule('bookify-prune-rate-limits', '17 * * * *', 'select public.bk_prune_rate_limits()');
++  perform cron.schedule('bookify-prune-positions', '23 3 * * *', 'select public.bk_prune_positions()');
++exception when others then
++  raise notice 'pg_cron not enabled (%): pruning also runs from /api/cron/sync-trips', sqlerrm;
++end
++$$;
++
++create index if not exists bk_payments_stale on public.payments (updated_at) where status = 'INITIATED';
++
++-- 4. Function permissions: server only -----------------------------------------------
++do $$
++declare f record;
++begin
++  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
++           where n.nspname = 'public' and p.proname in ('bk_rate_hit', 'bk_prune_rate_limits', 'bk_stale_payments') loop
++    execute format('revoke execute on function %s from public, anon, authenticated', f.sig);
++    execute format('grant execute on function %s to service_role', f.sig);
++  end loop;
++end
++$$;
+diff --git a/test/hardening.test.js b/test/hardening.test.js
+new file mode 100644
+index 0000000..c684556
+--- /dev/null
++++ b/test/hardening.test.js
+@@ -0,0 +1,51 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { freshDatabase, HARDENING } from './helpers.js';
++import { ticketCalendar } from '../src/lib/ics.js';
++
++test('rate limiter allows the limit, blocks the next hit and keeps buckets apart', async () => {
++  const db = await freshDatabase('none');
++  const hit = async (bucket, limit = 3, win = 60) =>
++    (await db.query('select public.bk_rate_hit($1,$2,$3) as ok', [bucket, limit, win])).rows[0].ok;
++  assert.deepEqual([await hit('a'), await hit('a'), await hit('a'), await hit('a')], [true, true, true, false]);
++  assert.equal(await hit('b'), true);
++  await assert.rejects(() => db.query('select public.bk_rate_hit($1,0,60)', ['x']), /invalid rate limit/);
++});
++
++test('rate limiter windows roll over and old counters are pruned', async () => {
++  const db = await freshDatabase('none');
++  await db.query(`insert into public.rate_limits values ('old', now() - interval '3 days', 9), ('new', now(), 1)`);
++  const pruned = (await db.query('select public.bk_prune_rate_limits() as n')).rows[0].n;
++  assert.equal(pruned, 1);
++  assert.equal((await db.query('select bucket from public.rate_limits')).rows[0].bucket, 'new');
++});
++
++test('rate limit table is closed to browser roles and helper functions are server only', async () => {
++  const db = await freshDatabase('none');
++  const { rows } = await db.query(`select has_function_privilege('anon', 'public.bk_rate_hit(text,integer,integer)', 'execute') as anon,
++    has_function_privilege('service_role', 'public.bk_rate_hit(text,integer,integer)', 'execute') as svc,
++    has_table_privilege('authenticated', 'public.rate_limits', 'select') as tbl`);
++  assert.deepEqual(rows[0], { anon: false, svc: true, tbl: false });
++});
++
++test('stale payment list is empty with no payments and the hardening migration re-runs safely', async () => {
++  const db = await freshDatabase('none');
++  assert.equal((await db.query('select * from public.bk_stale_payments()')).rows.length, 0);
++  await db.exec(readFileSync(new URL(`../supabase/migrations/${HARDENING}`, import.meta.url), 'utf8'));
++});
++
++test('calendar file has the ticket details, CRLF line ends and folded long lines', () => {
++  const ics = ticketCalendar({
++    pnr: 'ABC123', confirmedAt: '2026-12-01T05:00:00Z',
++    trip: { origin: 'Dhaka', destination: 'Bogura', operator: 'Test, Operator; Ltd', departureAt: '2026-12-05T03:00:00Z', arrivalAt: '2026-12-05T11:00:00Z' },
++    boarding: { name: 'Gabtoli', address: 'Gabtoli Bus Terminal, Dhaka' },
++    seats: [{ seat: 'A1' }, { seat: 'A2' }],
++  });
++  assert.match(ics, /^BEGIN:VCALENDAR\r\n/);
++  assert.match(ics, /DTSTART:20261205T030000Z\r\n/);
++  assert.match(ics, /UID:ABC123@bookify/);
++  assert.match(ics, /Test\\, Operator\\; Ltd/);
++  for (const line of ics.split('\r\n')) assert.ok(line.length <= 75, line);
++  assert.ok(ics.endsWith('END:VCALENDAR\r\n'));
++});
+diff --git a/test/helpers.js b/test/helpers.js
+index 1a2679c..f497b58 100644
+--- a/test/helpers.js
++++ b/test/helpers.js
+@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
+ // migration files can be executed unchanged. This is test infrastructure, not app data.
+ // legacy: 'full' = old 23-table schema first, 'none' = empty database, 'partial' = old schema with some tables missing.
+ export const LIVE_MAP = '20261125120000_bookify_live_map.sql';
++export const HARDENING = '20261128120000_bookify_hardening.sql';
+ 
+ export async function freshDatabase(legacy = 'full') {
+   const db = new PGlite();
+@@ -25,7 +26,7 @@ export async function freshDatabase(legacy = 'full') {
+     create role anon; create role authenticated; create role service_role bypassrls;
+     create publication supabase_realtime;
+   `);
+-  const files = legacy === 'none' ? ['20261124120000_bookify_v2_production.sql', LIVE_MAP] : ['20261016_init_bookify_schema.sql', '20261124120000_bookify_v2_production.sql', LIVE_MAP];
++  const files = legacy === 'none' ? ['20261124120000_bookify_v2_production.sql', LIVE_MAP, HARDENING] : ['20261016_init_bookify_schema.sql', '20261124120000_bookify_v2_production.sql', LIVE_MAP, HARDENING];
+   for (const file of files) {
+     // uuid-ossp and pgcrypto are not bundled with the embedded engine; gen_random_uuid() is built in.
+     const sql = readFileSync(new URL('../supabase/migrations/' + file, import.meta.url), 'utf8')
+diff --git a/vercel.json b/vercel.json
+new file mode 100644
+index 0000000..ae06a06
+--- /dev/null
++++ b/vercel.json
+@@ -0,0 +1,5 @@
++{
++  "crons": [
++    { "path": "/api/cron/reconcile-payments", "schedule": "10 3 * * *" }
++  ]
++}
+-- 
+2.34.1
+
