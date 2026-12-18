@@ -1,0 +1,57 @@
+// Kilometre-proportional segment fares. Stops carry no stored distance, so a stop's position along
+// the route is the straight-line chain distance between consecutive known stops x 1.25 (the same
+// road factor geo.js uses when no routing service answers). Free, no network call.
+import { haversineKm } from './map/geo.js';
+import { lookupPlace, placeKey } from './map/places.js';
+
+const ROAD_FACTOR = 1.25;
+
+// stops: ordered stop names from the route's start to its end. Returns [{ name, km }] where km is the
+// distance from the start, or null for a stop that cannot be located.
+export function stopPositions(stops) {
+  let last = null;
+  let km = 0;
+  return stops.map((name) => {
+    const point = lookupPlace(name);
+    if (!point) return { name, km: null };
+    if (last) km += haversineKm(last, point) * ROAD_FACTOR;
+    last = point;
+    return { name, km };
+  });
+}
+
+// Fare for riding from `board` to `drop` on a coach whose full fare is `fare`. `approved` maps a stop
+// name to the admin-approved fare from the route start to that stop. Returns { fare, km } or null.
+// The fare is not rounded; round only for display or payment.
+export function segmentFare({ fare, stops, board, drop, approved = {} }) {
+  const pos = stopPositions(stops).filter((p) => p.km !== null);
+  const find = (name) => pos.findIndex((p) => placeKey(p.name) === placeKey(name));
+  const b = find(board);
+  const d = find(drop);
+  if (b < 0 || d < 0 || d <= b || !(Number(fare) > 0)) return null;
+  const total = pos[pos.length - 1].km;
+  if (!(total > 0)) return null;
+  const at = (i) => {
+    const key = Object.keys(approved).find((k) => placeKey(k) === placeKey(pos[i].name));
+    if (key !== undefined) return Number(approved[key]);
+    return pos[i].km === total ? Number(fare) : Number(fare) * pos[i].km / total;
+  };
+  const km = pos[d].km - pos[b].km;
+  return { fare: at(d) - at(b), km };
+}
+
+// Cheapest first. Options without a fare are dropped. `saving` is how much cheaper than the dearest.
+export function rankOptions(options) {
+  const priced = options.filter((o) => o.fare !== null && o.fare !== undefined);
+  if (!priced.length) return [];
+  const cheapest = Math.min(...priced.map((o) => o.fare));
+  const dearest = Math.max(...priced.map((o) => o.fare));
+  const fastest = Math.min(...priced.map((o) => o.duration_min));
+  return priced
+    .map((o) => ({
+      ...o,
+      badges: [...(o.fare === cheapest ? ['cheapest'] : []), ...(o.duration_min === fastest && o.fare !== cheapest ? ['fastest'] : [])],
+      saving: dearest - o.fare,
+    }))
+    .sort((a, b) => a.fare - b.fare || a.duration_min - b.duration_min);
+}
