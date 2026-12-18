@@ -70,3 +70,14 @@ test('a leg is never priced above the trip fare and an unmeasurable leg is null'
   assert.equal(legPrice({ tripFare: 500, stops, board: 'Dhaka', drop: 'Tangail', approved: { Tangail: 900 } }).fare, 500);
   assert.equal(legPrice({ tripFare: 500, stops, board: 'Dhaka', drop: 'Mars' }), null);
 });
+
+test('an approved stop fare scales with a trip published cheaper than the route fare; odd approvals fall back to distance', () => {
+  const stops = ['Dhaka', 'Tangail', 'Bogura'];
+  // Route fare 1000, approved fare to Tangail 400; the trip is published at 600.
+  assert.equal(legPrice({ tripFare: 600, routeFare: 1000, stops, board: 'Dhaka', drop: 'Tangail', approved: { Tangail: 400 } }).fare, 240);
+  // Approved fare for Bogura below Tangail's: the leg Tangail to Bogura would be negative, so distance is used.
+  const odd = legPrice({ tripFare: 1000, stops, board: 'Tangail', drop: 'Bogura', approved: { Tangail: 700, Bogura: 600 } });
+  assert.ok(odd.fare > 0);
+  // Tiny hops never cost less than 1 BDT.
+  assert.equal(legPrice({ tripFare: 800, stops: ['Dhaka', 'Savar', 'Bogura'], board: 'Dhaka', drop: 'Savar' }).fare >= 1, true);
+});

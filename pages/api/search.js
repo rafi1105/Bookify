@@ -40,12 +40,13 @@ export default route({
       const contexts = await fareContexts(rows.map((r) => r.permission_id));
       priced = via.flatMap((t) => {
         const ctx = contexts.get(rows.find((r) => r.id === t.trip_id)?.permission_id);
-        const leg = ctx && legPrice({ tripFare: t.fare, stops: ctx.stops, board: t.board_at, drop: t.drop_at, approved: ctx.approved });
-        if (!leg) return [];
+        const leg = ctx && legPrice({ tripFare: t.fare, stops: ctx.stops, board: t.board_at, drop: t.drop_at, approved: ctx.approved, routeFare: ctx.routeFare });
+        // Distance unknown for a stop: keep the coach at its full fare rather than hide it.
+        if (!leg) return [{ ...t, full_fare: t.fare }];
         return [{ ...t, full_fare: t.fare, fare: Math.round(leg.fare * 100) / 100, segment_km: Math.round(leg.km), duration_min: Math.max(15, Math.round(t.duration_min * leg.km / leg.totalKm)) }];
       });
     } catch (error) {
-      priced = [];
+      priced = via;
       console.warn('Segment fares unavailable', error.message);
     }
     const all = [...trips, ...priced];

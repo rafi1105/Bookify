@@ -146,7 +146,7 @@ declare
   route_name text;
   spare jsonb;
 begin
-  if late = old_late then return new; end if;
+  if late = old_late or new.status in ('CANCELLED', 'COMPLETED') then return new; end if;
   if late < 10 then
     update public.notifications set resolved_at = now(), updated_at = now() where trip_id = new.id and kind = 'DELAY' and resolved_at is null;
     return new;
@@ -161,8 +161,13 @@ begin
     route_name || ' trip is running ' || late || ' minutes behind. '
       || case when jsonb_array_length(spare) > 0 then 'You can run a free bus of the same class instead; see the suggestions.' else 'No free bus of the same class is available to replace it.' end,
     jsonb_build_object('delay_min', late, 'cause', new.delay_cause, 'replacements', spare))
-  on conflict (trip_id, kind) do update set title = excluded.title, body = excluded.body, payload = excluded.payload,
-    updated_at = now(), read_at = null, resolved_at = null;
+  -- A vendor who already read the alert is told again only when it is clearly worse (15 more minutes)
+  -- or after it had cleared, so a slowly growing traffic delay does not keep resetting "read".
+  on conflict (trip_id, kind) do update set title = excluded.title, body = excluded.body, payload = excluded.payload, updated_at = now(),
+    read_at = case when public.notifications.resolved_at is not null
+                     or (excluded.payload->>'delay_min')::int >= (public.notifications.payload->>'delay_min')::int + 15
+                   then null else public.notifications.read_at end,
+    resolved_at = null;
   return new;
 end
 $$;
@@ -215,7 +220,10 @@ declare
 begin
   select * into bk from public.bookings where id = p_booking and user_id = p_user and status = 'PENDING_PAYMENT' and expires_at > now() for update;
   if not found then perform public.bk_fail('BK404', 'Booking not found or no longer held'); end if;
-  select * into c from public.coupons where upper(code) = upper(trim(p_code));
+  if exists (select 1 from public.payments where booking_id = bk.id) then
+    perform public.bk_fail('BK409', 'Payment has already started for this booking, so a coupon can no longer be changed');
+  end if;
+  select * into c from public.coupons where upper(code) = upper(trim(p_code)) for update;
   if not found or c.status <> 'ACTIVE' or c.expiration_date <= now() then
     perform public.bk_fail('BK400', 'This coupon code is not valid');
   end if;
@@ -227,7 +235,7 @@ begin
   if used_by_user >= c.per_user_limit then perform public.bk_fail('BK409', 'You have already used this coupon'); end if;
   disc := case when c.is_percentage then round(base * c.discount_value / 100, 2) else c.discount_value end;
   if c.max_discount is not null then disc := least(disc, c.max_discount); end if;
-  disc := least(disc, base - 1);  -- never free, never negative
+  disc := least(disc, greatest(base - 1, 0));  -- never free, never negative
   update public.bookings set total_amount = base - disc, discount_amount = disc, coupon_id = c.id where id = bk.id returning * into bk;
   return bk;
 end
@@ -237,6 +245,9 @@ create or replace function public.bk_remove_coupon(p_user uuid, p_booking uuid)
 returns public.bookings language plpgsql security definer set search_path = '' as $$
 declare bk public.bookings;
 begin
+  if exists (select 1 from public.payments where booking_id = p_booking) then
+    perform public.bk_fail('BK409', 'Payment has already started for this booking, so a coupon can no longer be changed');
+  end if;
   update public.bookings set total_amount = total_amount + discount_amount, discount_amount = 0, coupon_id = null
   where id = p_booking and user_id = p_user and status = 'PENDING_PAYMENT' and expires_at > now() returning * into bk;
   if not found then perform public.bk_fail('BK404', 'Booking not found or no longer held'); end if;

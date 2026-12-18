@@ -208,3 +208,25 @@ test('weekday demand weights recent weeks more and ignores trips that have not l
   assert.ok(Math.abs(rows[0].occupancy - 7 / 11) < 1e-3, `got ${rows[0].occupancy}`); // (1*7 + 0*4) / 11
   assert.equal((await db.query(`select * from public.bk_demand_by_weekday(gen_random_uuid(), $1)`, [t.route_id])).rows.length, 0);
 });
+
+test('a coupon cannot change once payment has started, and an alert already read stays read for a small increase', async () => {
+  const db = await freshDatabase();
+  const w = await world(db);
+  const { rider, bk } = await held(db, w, 'a@test.dev');
+  await coupon(db, {});
+  await db.query(`select * from public.bk_start_payment($1,$2,'SSLCOMMERZ')`, [rider, bk.id]).catch(async () => {
+    await db.query(`insert into public.payments (booking_id, payment_method, amount, status) values ($1, (select min(e) from unnest(enum_range(null::payment_gateway_enum)) e), $2, 'INITIATED')`, [bk.id, bk.total_amount]);
+  });
+  await assert.rejects(db.query(`select * from public.bk_apply_coupon($1,$2,'EID10')`, [rider, bk.id]), /already started/);
+  await assert.rejects(db.query(`select * from public.bk_remove_coupon($1,$2)`, [rider, bk.id]), /already started/);
+
+  await db.query(`update public.trips set dep_delay_min = 30 where id = $1`, [w.trip]);
+  await db.query(`update public.notifications set read_at = now()`);
+  await db.query(`update public.trips set traffic_delay_min = 5 where id = $1`, [w.trip]);
+  assert.ok((await db.query(`select read_at from public.notifications`)).rows[0].read_at, 'a few more minutes does not undo "read"');
+  await db.query(`update public.trips set traffic_delay_min = 20 where id = $1`, [w.trip]);
+  assert.equal((await db.query(`select read_at from public.notifications`)).rows[0].read_at, null);
+  await db.query(`update public.trips set status = 'CANCELLED' where id = $1`, [w.trip]);
+  await db.query(`update public.trips set traffic_delay_min = 90 where id = $1`, [w.trip]);
+  assert.equal((await db.query(`select (payload->>'delay_min')::int n from public.notifications`)).rows[0].n, 50, 'cancelled trips are not re-alerted');
+});

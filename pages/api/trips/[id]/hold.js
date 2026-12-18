@@ -31,7 +31,7 @@ export default route({
       const stopRows = unwrap(await db().from('route_stops').select('id,stop_name').in('id', [booking.boarding_stop_id, booking.dropping_stop_id]));
       const name = (id) => stopRows.find((s) => s.id === id)?.stop_name;
       const ctx = (await fareContexts([tripRow.permission_id])).get(tripRow.permission_id);
-      const leg = ctx && legPrice({ tripFare: tripRow.fare, stops: ctx.stops, board: name(booking.boarding_stop_id), drop: name(booking.dropping_stop_id), approved: ctx.approved });
+      const leg = ctx && legPrice({ tripFare: tripRow.fare, stops: ctx.stops, board: name(booking.boarding_stop_id), drop: name(booking.dropping_stop_id), approved: ctx.approved, routeFare: ctx.routeFare });
       if (leg && leg.fare < Number(tripRow.fare)) {
         const priced = unwrap(await db().rpc('bk_set_segment_fare', { p_user: user.id, p_booking: booking.id, p_unit_fare: Math.round(leg.fare * 100) / 100 }));
         total = priced.total_amount;

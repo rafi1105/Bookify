@@ -23,7 +23,7 @@ export function stopPositions(stops) {
 // Fare for riding from `board` to `drop` on a coach whose full fare is `fare`. `approved` maps a stop
 // name to the admin-approved fare from the route start to that stop. Returns { fare, km } or null.
 // The fare is not rounded; round only for display or payment.
-export function segmentFare({ fare, stops, board, drop, approved = {} }) {
+export function segmentFare({ fare, stops, board, drop, approved = {}, routeFare = fare }) {
   const pos = stopPositions(stops).filter((p) => p.km !== null);
   const find = (name) => pos.findIndex((p) => placeKey(p.name) === placeKey(name));
   const b = find(board);
@@ -33,7 +33,8 @@ export function segmentFare({ fare, stops, board, drop, approved = {} }) {
   if (!(total > 0)) return null;
   const at = (i) => {
     const key = Object.keys(approved).find((k) => placeKey(k) === placeKey(pos[i].name));
-    if (key !== undefined) return Number(approved[key]);
+    // An approved stop fare is set against the route's approved fare; a trip published cheaper scales it down.
+    if (key !== undefined) return Number(approved[key]) * Number(fare) / Number(routeFare);
     return pos[i].km === total ? Number(fare) : Number(fare) * pos[i].km / total;
   };
   const km = pos[d].km - pos[b].km;
@@ -64,9 +65,11 @@ export function buildStops(origin, rows) {
 }
 
 // Price one passenger leg, never above the trip fare. Returns null when the leg cannot be measured.
-export function legPrice({ tripFare, stops, board, drop, approved }) {
-  const leg = segmentFare({ fare: tripFare, stops, board, drop, approved });
+export function legPrice({ tripFare, stops, board, drop, approved, routeFare = tripFare }) {
+  let leg = segmentFare({ fare: tripFare, stops, board, drop, approved, routeFare });
+  // Approved fares that do not fit together (a later stop cheaper than an earlier one): use distance only.
+  if (leg && leg.fare <= 0) leg = segmentFare({ fare: tripFare, stops, board, drop });
   if (!leg) return null;
-  const fare = Math.min(Number(tripFare), leg.fare);
+  const fare = Math.max(Math.min(1, Number(tripFare)), Math.min(Number(tripFare), leg.fare));
   return fare > 0 ? { fare, km: leg.km, totalKm: leg.totalKm } : null;
 }
