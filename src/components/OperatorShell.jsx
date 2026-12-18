@@ -11,6 +11,7 @@ const LINKS = [
   { href: '/operator/live-map', label: 'Live map', icon: MapPinned },
   { href: '/operator/buses', label: 'Buses', icon: Bus },
   { href: '/operator/routes', label: 'Routes and fares', icon: RouteIcon },
+  { href: '/operator/stop-fares', label: 'Stop fares', icon: RouteIcon },
   { href: '/operator/trips', label: 'Trips', icon: CalendarClock },
   { href: '/operator/bookings', label: 'Bookings', icon: Ticket },
   { href: '/operator/reports', label: 'Sales reports', icon: BarChart3 },
