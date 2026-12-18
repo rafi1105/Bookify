@@ -22,6 +22,16 @@ function Checkout({ id }) {
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
   const [expired, setExpired] = useState(false);
+  const [code, setCode] = useState('');
+  const [couponError, setCouponError] = useState('');
+  async function coupon(method) {
+    setCouponError('');
+    try {
+      const res = await api(`/api/bookings/${id}/coupon`, { method, body: method === 'POST' ? { code } : undefined });
+      setState((s) => ({ ...s, booking: { ...s.booking, total: res.total, discount: res.discount } }));
+      if (method === 'DELETE') setCode('');
+    } catch (err) { setCouponError(err.message); }
+  }
 
   const load = useCallback(async () => {
     try {
@@ -133,6 +143,14 @@ function Checkout({ id }) {
           </div>
           <hr className="rule" />
           {booking.seats.map((s) => <div key={s.seat} className="row-between"><span>Seat {s.seat}</span><span>{formatBDT(s.price)}</span></div>)}
+          {booking.discount > 0 && <div className="row-between"><span>Coupon discount</span><span>−{formatBDT(booking.discount)}</span></div>}
+          <div className="row-between coupon-row">
+            <input aria-label="Coupon code" className="input" placeholder="Coupon code" value={code} maxLength={50} onChange={(e) => setCode(e.target.value)} />
+            {booking.discount > 0
+              ? <Button type="button" size="small" variant="ghost" onClick={() => coupon('DELETE')}>Remove</Button>
+              : <Button type="button" size="small" variant="secondary" disabled={!code.trim()} onClick={() => coupon('POST')}>Apply</Button>}
+          </div>
+          {couponError && <p className="field-error small" role="alert">{couponError}</p>}
           <div className="row-between total-line"><span>Total</span><strong>{formatBDT(booking.total)}</strong></div>
           <label className="checkbox">
             <input type="checkbox" checked={accept} onChange={(e) => setAccept(e.target.checked)} />

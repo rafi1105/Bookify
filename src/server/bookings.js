@@ -48,6 +48,7 @@ export async function loadBooking({ id, pnr, userId, phone, vendorId }) {
     status: booking.status,
     paymentStatus: paymentLabel(booking, payment),
     total: Number(booking.total_amount),
+    discount: Number(booking.discount_amount || 0),
     seatCount: booking.seat_count,
     expiresAt: booking.expires_at,
     confirmedAt: booking.confirmed_at,

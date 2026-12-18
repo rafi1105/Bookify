@@ -117,3 +117,54 @@ test('a late trip alerts its vendor once, suggests only idle same-class buses, a
   await db.query(`update public.trips set dep_delay_min = 0, traffic_delay_min = 0 where id = $1`, [w.trip]);
   assert.ok((await db.query(`select resolved_at from public.notifications`)).rows[0].resolved_at);
 });
+
+async function held(db, w, email) {
+  const rider = (await db.query(`insert into auth.users (email, raw_user_meta_data) values ($1, '{"name":"R","phone":"01700000000"}') returning id`, [email])).rows[0].id;
+  const stops = (await db.query(`select id, stop_name from public.route_stops order by sequence_order`)).rows;
+  const by = (n) => stops.find((s) => s.stop_name === n).id;
+  const seat = email.startsWith('a') ? 'A1' : 'A2';
+  const bk = (await db.query(`select * from public.bk_hold_seats($1,$2,array[$3],$4,$5)`, [rider, w.trip, seat, by('Savar'), by('Bogura')])).rows[0];
+  return { rider, bk };
+}
+const coupon = (db, over = {}) => db.query(`insert into public.coupons (code, discount_value, is_percentage, expiration_date, status, max_uses, per_user_limit, min_amount, max_discount)
+  values ($1,$2,$3, now() + interval '7 days', $4, $5, $6, $7, $8)`,
+  [over.code || 'EID10', over.value ?? 10, over.pct ?? true, over.status || 'ACTIVE', over.maxUses ?? null, over.perUser ?? 1, over.min ?? 0, over.cap ?? null]);
+
+test('a percentage coupon lowers an unpaid booking and can be swapped or removed', async () => {
+  const db = await freshDatabase();
+  const w = await world(db);
+  const { rider, bk } = await held(db, w, 'a@test.dev');
+  await coupon(db, { cap: 60 });
+  let r = (await db.query(`select * from public.bk_apply_coupon($1,$2,' eid10 ')`, [rider, bk.id])).rows[0];
+  assert.equal(Number(r.discount_amount), 60); // 10% of 1000 capped at 60? 100 capped to 60
+  assert.equal(Number(r.total_amount), 940);
+  // Applying again does not stack.
+  r = (await db.query(`select * from public.bk_apply_coupon($1,$2,'EID10')`, [rider, bk.id])).rows[0];
+  assert.equal(Number(r.total_amount), 940);
+  r = (await db.query(`select * from public.bk_remove_coupon($1,$2)`, [rider, bk.id])).rows[0];
+  assert.equal(Number(r.total_amount), 1000);
+  assert.equal(r.coupon_id, null);
+});
+
+test('coupons reject unknown, expired, inactive, small, over-limit and reused use; never go below 1 BDT', async () => {
+  const db = await freshDatabase();
+  const w = await world(db);
+  const { rider, bk } = await held(db, w, 'a@test.dev');
+  const apply = (code) => db.query(`select * from public.bk_apply_coupon($1,$2,$3)`, [rider, bk.id, code]);
+  await assert.rejects(apply('NOPE'), /not valid/);
+  await coupon(db, { code: 'OFF', status: 'INACTIVE' });
+  await assert.rejects(apply('OFF'), /not valid/);
+  await db.query(`insert into public.coupons (code, discount_value, is_percentage, expiration_date) values ('OLD', 5, true, now() - interval '1 day')`);
+  await assert.rejects(apply('OLD'), /not valid/);
+  await coupon(db, { code: 'BIG', value: 5000, pct: false, min: 5000 });
+  await assert.rejects(apply('BIG'), /at least/);
+  await coupon(db, { code: 'FLAT', value: 5000, pct: false });
+  const r = (await apply('FLAT')).rows[0];
+  assert.equal(Number(r.total_amount), 1); // flat discount larger than the booking is capped
+  await assert.rejects(db.query(`insert into public.coupons (code, discount_value, is_percentage, expiration_date) values ('P', 150, true, now() + interval '1 day')`));
+  // Per-user and total limits count held and confirmed bookings of others.
+  await coupon(db, { code: 'ONCE', value: 50, pct: false, maxUses: 1, perUser: 1 });
+  await apply('ONCE');
+  const other = await held(db, w, 'b@test.dev');
+  await assert.rejects(db.query(`select * from public.bk_apply_coupon($1,$2,'ONCE')`, [other.rider, other.bk.id]), /fully used/);
+});

@@ -184,3 +184,73 @@ begin
   end loop;
 end
 $$;
+
+-- 3. Coupons. The existing coupons table gets limits; a coupon is applied to an unpaid booking,
+-- which lowers its total (the payment is created from the total, so the gateway charges the discounted amount).
+alter table public.coupons
+  add column if not exists description text,
+  add column if not exists max_uses int check (max_uses is null or max_uses > 0),
+  add column if not exists per_user_limit int not null default 1 check (per_user_limit > 0),
+  add column if not exists min_amount numeric(10,2) not null default 0 check (min_amount >= 0),
+  add column if not exists max_discount numeric(10,2) check (max_discount is null or max_discount > 0),
+  add column if not exists created_at timestamptz not null default now();
+do $$ begin
+  alter table public.coupons add constraint bk_coupon_value check (discount_value > 0 and (not is_percentage or discount_value <= 100));
+exception when duplicate_object then null; end $$;
+create unique index if not exists bk_coupon_code_upper on public.coupons (upper(code));
+
+alter table public.bookings
+  add column if not exists coupon_id uuid references public.coupons(id),
+  add column if not exists discount_amount numeric(10,2) not null default 0 check (discount_amount >= 0);
+
+create or replace function public.bk_apply_coupon(p_user uuid, p_booking uuid, p_code text)
+returns public.bookings language plpgsql security definer set search_path = '' as $$
+declare
+  bk public.bookings;
+  c public.coupons;
+  base numeric;
+  disc numeric;
+  used int;
+  used_by_user int;
+begin
+  select * into bk from public.bookings where id = p_booking and user_id = p_user and status = 'PENDING_PAYMENT' and expires_at > now() for update;
+  if not found then perform public.bk_fail('BK404', 'Booking not found or no longer held'); end if;
+  select * into c from public.coupons where upper(code) = upper(trim(p_code));
+  if not found or c.status <> 'ACTIVE' or c.expiration_date <= now() then
+    perform public.bk_fail('BK400', 'This coupon code is not valid');
+  end if;
+  base := bk.total_amount + bk.discount_amount;
+  if base < c.min_amount then perform public.bk_fail('BK400', 'This coupon needs a booking of at least ' || c.min_amount || ' BDT'); end if;
+  select count(*)::int, count(*) filter (where user_id = p_user)::int into used, used_by_user
+  from public.bookings where coupon_id = c.id and id <> bk.id and (status = 'CONFIRMED' or (status = 'PENDING_PAYMENT' and expires_at > now()));
+  if c.max_uses is not null and used >= c.max_uses then perform public.bk_fail('BK409', 'This coupon has been fully used'); end if;
+  if used_by_user >= c.per_user_limit then perform public.bk_fail('BK409', 'You have already used this coupon'); end if;
+  disc := case when c.is_percentage then round(base * c.discount_value / 100, 2) else c.discount_value end;
+  if c.max_discount is not null then disc := least(disc, c.max_discount); end if;
+  disc := least(disc, base - 1);  -- never free, never negative
+  update public.bookings set total_amount = base - disc, discount_amount = disc, coupon_id = c.id where id = bk.id returning * into bk;
+  return bk;
+end
+$$;
+
+create or replace function public.bk_remove_coupon(p_user uuid, p_booking uuid)
+returns public.bookings language plpgsql security definer set search_path = '' as $$
+declare bk public.bookings;
+begin
+  update public.bookings set total_amount = total_amount + discount_amount, discount_amount = 0, coupon_id = null
+  where id = p_booking and user_id = p_user and status = 'PENDING_PAYMENT' and expires_at > now() returning * into bk;
+  if not found then perform public.bk_fail('BK404', 'Booking not found or no longer held'); end if;
+  return bk;
+end
+$$;
+
+do $$
+declare f record;
+begin
+  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'public' and p.proname in ('bk_apply_coupon', 'bk_remove_coupon') loop
+    execute format('revoke execute on function %s from public, anon, authenticated', f.sig);
+    execute format('grant execute on function %s to service_role', f.sig);
+  end loop;
+end
+$$;
