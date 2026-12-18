@@ -433,3 +433,8 @@
 .saving-text { color: var(--ok, #047857); }
 .assigned-list { list-style: none; margin: var(--s-3) 0 0; padding: 0; display: grid; gap: var(--s-2); color: var(--warn, #b45309); }
 .coupon-row { gap: var(--s-2); }
+.demand-bars { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-2); }
+.demand-bars li { display: grid; grid-template-columns: 44px 1fr 150px; gap: var(--s-3); align-items: center; }
+.demand-bars progress { width: 100%; height: 12px; accent-color: var(--brand); }
+.demand-day { font-weight: 600; color: var(--ink-2); }
+.advice { padding: var(--s-3); border-radius: 10px; background: var(--brand-soft); color: var(--ink); }

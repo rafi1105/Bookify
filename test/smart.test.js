@@ -168,3 +168,43 @@ test('coupons reject unknown, expired, inactive, small, over-limit and reused us
   const other = await held(db, w, 'b@test.dev');
   await assert.rejects(db.query(`select * from public.bk_apply_coupon($1,$2,'ONCE')`, [other.rider, other.bk.id]), /fully used/);
 });
+
+async function confirmed(db, w, tripId, seats, total, riderEmail) {
+  const rider = (await db.query(`insert into auth.users (email, raw_user_meta_data) values ($1, '{"name":"R"}') returning id`, [riderEmail])).rows[0].id;
+  await db.query(`insert into public.users (id, name, email, phone, role_id) select $1, 'R', $2, '01700000000', id from public.roles limit 1 on conflict do nothing`, [rider, riderEmail]);
+  const bk = (await db.query(`insert into public.bookings (user_id, trip_id, total_amount, status, pnr, seat_count)
+    values ($1,$2,$3,'CONFIRMED', public.bk_new_pnr(), $4) returning id`, [rider, tripId, total, seats.length])).rows[0].id;
+  for (const s of seats) await db.query(`insert into public.booking_items (booking_id, trip_id, seat_number, price, status) values ($1,$2,$3,$4,'CONFIRMED')`, [bk, tripId, s, total / seats.length]);
+}
+
+test('analytics sums confirmed revenue and occupancy per route and day, scoped to the vendor', async () => {
+  const db = await freshDatabase();
+  const w = await world(db);
+  await confirmed(db, w, w.trip, ['A1', 'A2'], 1900, 'a@test.dev');
+  await db.query(`update public.bookings set total_amount = 1900 where trip_id = $1`, [w.trip]);
+  const rows = (await db.query(`select route_name, day::text, trips, seats_sold, seats_total, revenue::float, refunds::float from public.bk_analytics($1, $2::date - 1, $2::date + 1)`, [w.vendor, w.day])).rows;
+  assert.deepEqual(rows, [{ route_name: 'Dhaka to Rangpur', day: w.day, trips: 1, seats_sold: 2, seats_total: 4, revenue: 1900, refunds: 0 }]);
+  assert.equal((await db.query(`select * from public.bk_analytics(gen_random_uuid(), $1::date - 1, $1::date + 1)`, [w.day])).rows.length, 0);
+  assert.equal((await db.query(`select * from public.bk_analytics(null, $1::date - 1, $1::date + 1)`, [w.day])).rows.length, 1);
+});
+
+test('weekday demand weights recent weeks more and ignores trips that have not left', async () => {
+  const db = await freshDatabase();
+  const w = await world(db);
+  const t = (await db.query(`select * from public.trips where id = $1`, [w.trip])).rows[0];
+  // Same weekday: 1 week ago 4/4 seats full (weight 7), 4 weeks ago 0/4 (weight 4).
+  const clone = async (weeksAgo) => {
+    const dep = new Date(Date.now() - weeksAgo * 7 * 864e5 - 3600e3);
+    const arr = new Date(dep.getTime() + 8 * 3600e3);
+    return (await db.query(`insert into public.trips (bus_id, route_id, schedule_id, date, status, vendor_id, permission_id, departure_at, arrival_at, fare)
+      values ($1,$2,$3,$4,'COMPLETED',$5,$6,$7,$8,1000) returning id`, [t.bus_id, t.route_id, t.schedule_id, dep.toISOString().slice(0, 10), t.vendor_id, t.permission_id, dep, arr])).rows[0].id;
+  };
+  const recent = await clone(1);
+  await clone(4);
+  await confirmed(db, w, recent, ['A1', 'A2', 'A3', 'A4'], 4000, 'a@test.dev');
+  const rows = (await db.query(`select dow, trips, occupancy::float from public.bk_demand_by_weekday($1,$2)`, [w.vendor, t.route_id])).rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].trips, 2);
+  assert.ok(Math.abs(rows[0].occupancy - 7 / 11) < 1e-3, `got ${rows[0].occupancy}`); // (1*7 + 0*4) / 11
+  assert.equal((await db.query(`select * from public.bk_demand_by_weekday(gen_random_uuid(), $1)`, [t.route_id])).rows.length, 0);
+});

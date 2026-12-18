@@ -17,6 +17,7 @@ const LINKS = [
   { href: '/operator/trips', label: 'Trips', icon: CalendarClock },
   { href: '/operator/bookings', label: 'Bookings', icon: Ticket },
   { href: '/operator/reports', label: 'Sales reports', icon: BarChart3 },
+  { href: '/operator/analytics', label: 'Analytics', icon: BarChart3 },
 ];
 
 function Banner() {

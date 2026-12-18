@@ -254,3 +254,59 @@ begin
   end loop;
 end
 $$;
+
+-- 4. Analytics. Revenue is the total of confirmed bookings (after coupons); occupancy is confirmed
+-- seats over seats on offer. p_vendor null means every operator (admin).
+create or replace function public.bk_analytics(p_vendor uuid, p_from date, p_to date)
+returns table (route_id uuid, route_name text, day date, trips int, seats_sold int, seats_total int, revenue numeric, refunds numeric)
+language sql stable security definer set search_path = '' as $$
+  select r.id, r.start_point || ' to ' || r.end_point, (t.departure_at at time zone 'Asia/Dhaka')::date,
+    count(*)::int,
+    coalesce(sum(s.sold), 0)::int,
+    sum(cardinality(public.bk_layout_seats(c.seat_layout_json)))::int,
+    coalesce(sum(s.revenue), 0),
+    coalesce(sum(s.refunds), 0)
+  from public.trips t
+  join public.routes r on r.id = t.route_id
+  join public.buses b on b.id = t.bus_id
+  join public.bus_capacities c on c.id = b.capacity_id
+  left join lateral (
+    select (select count(*) from public.booking_items bi where bi.trip_id = t.id and bi.status = 'CONFIRMED') as sold,
+      (select sum(bk.total_amount) from public.bookings bk where bk.trip_id = t.id and bk.status = 'CONFIRMED') as revenue,
+      (select sum(bk.refund_amount) from public.bookings bk where bk.trip_id = t.id and bk.refund_status <> 'NONE') as refunds
+  ) s on true
+  where (p_vendor is null or t.vendor_id = p_vendor) and t.status <> 'CANCELLED'
+    and (t.departure_at at time zone 'Asia/Dhaka')::date between p_from and p_to
+  group by r.id, r.start_point, r.end_point, (t.departure_at at time zone 'Asia/Dhaka')::date
+  order by 3, 2
+$$;
+
+-- Typical occupancy by weekday (0 = Sunday) for one route over the last 8 weeks. Recent weeks count
+-- more: this week's weight is 8, eight weeks ago it is 1. Only trips that already left are counted.
+create or replace function public.bk_demand_by_weekday(p_vendor uuid, p_route uuid)
+returns table (dow int, trips int, occupancy numeric)
+language sql stable security definer set search_path = '' as $$
+  with x as (
+    select extract(dow from t.departure_at at time zone 'Asia/Dhaka')::int as dow,
+      greatest(1, 8 - floor(extract(epoch from now() - t.departure_at) / 604800)::int) as w,
+      (select count(*) from public.booking_items bi where bi.trip_id = t.id and bi.status = 'CONFIRMED')::numeric
+        / nullif(cardinality(public.bk_layout_seats(c.seat_layout_json)), 0) as occ
+    from public.trips t
+    join public.buses b on b.id = t.bus_id
+    join public.bus_capacities c on c.id = b.capacity_id
+    where t.route_id = p_route and (p_vendor is null or t.vendor_id = p_vendor) and t.status <> 'CANCELLED'
+      and t.departure_at < now() and t.departure_at >= now() - interval '56 days'
+  )
+  select dow, count(*)::int, round(sum(occ * w) / sum(w), 4) from x where occ is not null group by dow order by dow
+$$;
+
+do $$
+declare f record;
+begin
+  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'public' and p.proname in ('bk_analytics', 'bk_demand_by_weekday') loop
+    execute format('revoke execute on function %s from public, anon, authenticated', f.sig);
+    execute format('grant execute on function %s to service_role', f.sig);
+  end loop;
+end
+$$;
