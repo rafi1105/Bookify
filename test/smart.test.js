@@ -88,3 +88,32 @@ test('the buses API marks a bus that already runs a trip in the window', async (
   assert.equal(await overlaps(t.arrival_at, new Date(t.arrival_at.getTime() + 3600e3)), 0);
   assert.equal(await overlaps(t.departure_at, new Date(t.departure_at.getTime() + 3600e3)) && (await db.query(`select count(*)::int n from public.trips where bus_id = $1`, [w.spare])).rows[0].n, 0);
 });
+
+test('a late trip alerts its vendor once, suggests only idle same-class buses, and clears when on time', async () => {
+  const db = await freshDatabase();
+  const w = await world(db);
+  assert.equal((await db.query(`select * from public.notifications`)).rows.length, 0);
+  await db.query(`update public.trips set dep_delay_min = 5 where id = $1`, [w.trip]);
+  assert.equal((await db.query(`select * from public.notifications`)).rows.length, 0, 'under 10 minutes is not worth an alert');
+  await db.query(`update public.trips set dep_delay_min = 30, delay_cause = 'PREVIOUS_TRIP' where id = $1`, [w.trip]);
+  let n = (await db.query(`select * from public.notifications`)).rows;
+  assert.equal(n.length, 1);
+  assert.equal(n[0].vendor_id, w.vendor);
+  assert.equal(n[0].payload.delay_min, 30);
+  assert.deepEqual(n[0].payload.replacements.map((r) => r.reg_no), ['DHK-10']);
+  // The vendor read it; the delay grows: same row, unread again.
+  await db.query(`update public.notifications set read_at = now()`);
+  await db.query(`update public.trips set traffic_delay_min = 15 where id = $1`, [w.trip]);
+  n = (await db.query(`select * from public.notifications`)).rows;
+  assert.equal(n.length, 1);
+  assert.equal(n[0].payload.delay_min, 45);
+  assert.equal(n[0].read_at, null);
+  // The spare bus gets busy at the same time: no longer suggested.
+  await db.query(`select public.bk_create_schedule($1,$2,$3,'09:00',array[0,1,2,3,4,5,6]::smallint[],$4::date,$4::date,1000)`, [w.vendor, w.spare, w.perm, w.day]);
+  await db.query(`update public.trips set traffic_delay_min = 20 where id = $1`, [w.trip]);
+  n = (await db.query(`select * from public.notifications`)).rows;
+  assert.equal(n[0].payload.replacements.length, 0);
+  assert.match(n[0].body, /No free bus/);
+  await db.query(`update public.trips set dep_delay_min = 0, traffic_delay_min = 0 where id = $1`, [w.trip]);
+  assert.ok((await db.query(`select resolved_at from public.notifications`)).rows[0].resolved_at);
+});

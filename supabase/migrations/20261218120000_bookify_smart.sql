@@ -103,3 +103,84 @@ begin
   end loop;
 end
 $$;
+
+-- 2. Delay alerts for vendors. When a trip is running 10 or more minutes late, the vendor gets one
+-- notification per trip (updated if the delay changes) with idle buses of the same class that
+-- could run the trip instead. A trigger on trips keeps this independent of how the delay was set.
+create table if not exists public.notifications (
+  id uuid primary key default gen_random_uuid(),
+  vendor_id uuid not null references public.vendors(id) on delete cascade,
+  kind text not null check (kind in ('DELAY')),
+  trip_id uuid not null references public.trips(id) on delete cascade,
+  title text not null,
+  body text not null,
+  payload jsonb not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  read_at timestamptz,
+  resolved_at timestamptz,
+  unique (trip_id, kind)
+);
+create index if not exists bk_notifications_vendor on public.notifications (vendor_id, created_at desc);
+
+-- Idle buses of the same class with no trip overlapping this one.
+create or replace function public.bk_replacement_buses(p_trip uuid)
+returns table (bus_id uuid, name text, reg_no text, code text)
+language sql stable security definer set search_path = '' as $$
+  select b.id, coalesce(b.name, b.model_no), b.reg_no, b.code
+  from public.trips t
+  join public.buses cur on cur.id = t.bus_id
+  join public.buses b on b.vendor_id = t.vendor_id and b.bus_type = cur.bus_type and b.status = 'ACTIVE' and b.id <> cur.id
+  where t.id = p_trip
+    and not exists (select 1 from public.trips x where x.bus_id = b.id and x.status <> 'CANCELLED'
+                    and public.bk_trip_dep(x) < public.bk_trip_arr(t) and public.bk_trip_arr(x) > public.bk_trip_dep(t))
+  order by b.name
+$$;
+
+create or replace function public.bk_trip_delay_alert() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare
+  late int := new.dep_delay_min + new.traffic_delay_min;
+  old_late int := case when tg_op = 'UPDATE' then old.dep_delay_min + old.traffic_delay_min else 0 end;
+  bus_name text;
+  route_name text;
+  spare jsonb;
+begin
+  if late = old_late then return new; end if;
+  if late < 10 then
+    update public.notifications set resolved_at = now(), updated_at = now() where trip_id = new.id and kind = 'DELAY' and resolved_at is null;
+    return new;
+  end if;
+  select coalesce(b.name, b.model_no) || ' (' || b.reg_no || ')' into bus_name from public.buses b where b.id = new.bus_id;
+  select r.start_point || ' to ' || r.end_point into route_name from public.routes r where r.id = new.route_id;
+  select coalesce(jsonb_agg(jsonb_build_object('bus_id', s.bus_id, 'name', s.name, 'reg_no', s.reg_no, 'code', s.code)), '[]')
+    into spare from public.bk_replacement_buses(new.id) s;
+  insert into public.notifications (vendor_id, kind, trip_id, title, body, payload)
+  values (new.vendor_id, 'DELAY', new.id,
+    bus_name || ' is ' || late || ' minutes late',
+    route_name || ' trip is running ' || late || ' minutes behind. '
+      || case when jsonb_array_length(spare) > 0 then 'You can run a free bus of the same class instead; see the suggestions.' else 'No free bus of the same class is available to replace it.' end,
+    jsonb_build_object('delay_min', late, 'cause', new.delay_cause, 'replacements', spare))
+  on conflict (trip_id, kind) do update set title = excluded.title, body = excluded.body, payload = excluded.payload,
+    updated_at = now(), read_at = null, resolved_at = null;
+  return new;
+end
+$$;
+
+drop trigger if exists bk_trip_delay_alert on public.trips;
+create trigger bk_trip_delay_alert after update of dep_delay_min, traffic_delay_min on public.trips
+  for each row execute function public.bk_trip_delay_alert();
+
+do $$
+declare f record;
+begin
+  alter table public.notifications enable row level security;
+  revoke all on public.notifications from anon, authenticated;
+  grant select, insert, update, delete on public.notifications to service_role;
+  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'public' and p.proname in ('bk_replacement_buses', 'bk_trip_delay_alert') loop
+    execute format('revoke execute on function %s from public, anon, authenticated', f.sig);
+    execute format('grant execute on function %s to service_role', f.sig);
+  end loop;
+end
+$$;
