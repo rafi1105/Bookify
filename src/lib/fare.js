@@ -37,7 +37,7 @@ export function segmentFare({ fare, stops, board, drop, approved = {} }) {
     return pos[i].km === total ? Number(fare) : Number(fare) * pos[i].km / total;
   };
   const km = pos[d].km - pos[b].km;
-  return { fare: at(d) - at(b), km };
+  return { fare: at(d) - at(b), km, totalKm: total };
 }
 
 // Cheapest first. Options without a fare are dropped. `saving` is how much cheaper than the dearest.
@@ -54,4 +54,19 @@ export function rankOptions(options) {
       saving: dearest - o.fare,
     }))
     .sort((a, b) => a.fare - b.fare || a.duration_min - b.duration_min);
+}
+
+// Ordered stop names for fare maths: the route's start city first, then its stops. A boarding point
+// we cannot place on the map (a bus counter inside the start city) counts as the start city.
+export function buildStops(origin, rows) {
+  const sorted = [...rows].sort((a, b) => a.sequence_order - b.sequence_order);
+  return [origin, ...sorted.map((r) => (!lookupPlace(r.stop_name) && r.stop_type !== 'DROPPING' ? origin : r.stop_name))];
+}
+
+// Price one passenger leg, never above the trip fare. Returns null when the leg cannot be measured.
+export function legPrice({ tripFare, stops, board, drop, approved }) {
+  const leg = segmentFare({ fare: tripFare, stops, board, drop, approved });
+  if (!leg) return null;
+  const fare = Math.min(Number(tripFare), leg.fare);
+  return fare > 0 ? { fare, km: leg.km, totalKm: leg.totalKm } : null;
 }

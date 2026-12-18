@@ -430,3 +430,4 @@
   .live-facts { grid-template-columns: 1fr; }
   .route-map-canvas { height: 240px; }
 }
+.saving-text { color: var(--ok, #047857); }

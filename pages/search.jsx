@@ -52,6 +52,8 @@ function TripCard({ trip }) {
             <Badge tone="brand">{COACH_LABEL[trip.bus_type] || trip.bus_type}</Badge>
             {trip.seat_kind === 'BERTH' && <Badge tone="info">Berth</Badge>}
             {trip.via && <Badge tone="info">Via {trip.destination}</Badge>}
+            {trip.badges?.includes('cheapest') && <Badge tone="ok">Cheapest</Badge>}
+            {trip.badges?.includes('fastest') && <Badge tone="ok">Fastest</Badge>}
           </div>
           <p className="muted small">{trip.bus_name} · {trip.bus_code}{trip.amenities?.length ? ` · ${trip.amenities.slice(0, 4).join(' · ')}` : ''}</p>
           <p className="small row"><Star size={14} aria-hidden="true" /> {trip.rating_count ? `${trip.rating} (${trip.rating_count} reviews)` : 'New on Bookify'}</p>
@@ -64,13 +66,15 @@ function TripCard({ trip }) {
         </div>
         <div className="trip-buy">
           <div className="fare">{formatBDT(trip.fare)}<span className="muted small"> / seat</span></div>
+          {trip.via && <div className="muted small">{trip.board_at} → {trip.drop_at} · about {trip.segment_km} km</div>}
+          {trip.saving > 0 && <div className="small saving-text">{formatBDT(trip.saving)} less than the dearest option</div>}
           <div className={`small ${low ? 'seats-low' : 'muted'}`}><Armchair size={14} aria-hidden="true" /> {soldOut ? 'Sold out' : `${trip.available_seats} seats left`}</div>
           {soldOut
             ? <span className="btn btn-secondary" aria-disabled="true">Sold out</span>
             : <Link href={`/trips/${trip.trip_id}`} className="btn btn-primary">Select seats</Link>}
         </div>
       </div>
-      {trip.via && <p className="trip-points small via-note">This coach runs {trip.origin} → {trip.destination}. Board at {trip.board_at} and choose {trip.drop_at} as your dropping point. The fare shown is for the full route.</p>}
+      {trip.via && <p className="trip-points small via-note">This coach runs {trip.origin} → {trip.destination}. Board at {trip.board_at} and choose {trip.drop_at} as your dropping point. The fare shown is for your stretch, worked out by distance.</p>}
       <p className="trip-points muted small">Boarding: {trip.boarding_points?.join(', ') || '—'} · Dropping: {trip.dropping_points?.join(', ') || '—'}</p>
     </article>
   );

@@ -47,3 +47,26 @@ test('options are ranked with cheapest and fastest badges and a saving versus th
   assert.equal(out[0].saving, 80.5);
   assert.equal(out[1].saving, 0);
 });
+
+import { buildStops, legPrice } from '../src/lib/fare.js';
+
+test('unplaceable boarding counters count as the start city; the start city leads the list', () => {
+  const stops = buildStops('Dhaka', [
+    { stop_name: 'Bogura', stop_type: 'DROPPING', sequence_order: 4 },
+    { stop_name: 'Gabtoli', stop_type: 'BOARDING', sequence_order: 1 },
+    { stop_name: 'Savar', stop_type: 'BOARDING', sequence_order: 2 },
+    { stop_name: 'Rangpur Terminal', stop_type: 'DROPPING', sequence_order: 5 },
+  ]);
+  assert.deepEqual(stops, ['Dhaka', 'Dhaka', 'Savar', 'Bogura', 'Rangpur Terminal']);
+  const full = legPrice({ tripFare: 1000, stops, board: 'Dhaka', drop: 'Rangpur Terminal' });
+  assert.equal(full.fare, 1000);
+  const mid = legPrice({ tripFare: 1000, stops, board: 'Savar', drop: 'Bogura' });
+  assert.ok(mid.fare > 0 && mid.fare < 1000);
+  assert.ok(mid.km < full.km);
+});
+
+test('a leg is never priced above the trip fare and an unmeasurable leg is null', () => {
+  const stops = ['Dhaka', 'Tangail', 'Bogura'];
+  assert.equal(legPrice({ tripFare: 500, stops, board: 'Dhaka', drop: 'Tangail', approved: { Tangail: 900 } }).fare, 500);
+  assert.equal(legPrice({ tripFare: 500, stops, board: 'Dhaka', drop: 'Mars' }), null);
+});

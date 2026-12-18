@@ -1,6 +1,8 @@
 import { route, text, isoDate, HttpError } from '../../src/server/http.js';
 import { db, unwrap } from '../../src/server/db.js';
 import { rateLimit } from '../../src/server/rateLimit.js';
+import { fareContexts } from '../../src/server/segments.js';
+import { legPrice, rankOptions } from '../../src/lib/fare.js';
 
 export default route({
   async GET(req, res) {
@@ -31,6 +33,24 @@ export default route({
       via = [];
       console.warn('Via search unavailable', error.message);
     }
-    return { trips: [...trips, ...via] };
+    // Price coaches that only pass through: the fare for the stretch ridden, by distance (or the approved stop fare).
+    let priced = via;
+    try {
+      const rows = via.length ? unwrap(await db().from('trips').select('id,permission_id').in('id', via.map((t) => t.trip_id))) : [];
+      const contexts = await fareContexts(rows.map((r) => r.permission_id));
+      priced = via.flatMap((t) => {
+        const ctx = contexts.get(rows.find((r) => r.id === t.trip_id)?.permission_id);
+        const leg = ctx && legPrice({ tripFare: t.fare, stops: ctx.stops, board: t.board_at, drop: t.drop_at, approved: ctx.approved });
+        if (!leg) return [];
+        return [{ ...t, full_fare: t.fare, fare: Math.round(leg.fare * 100) / 100, segment_km: Math.round(leg.km), duration_min: Math.max(15, Math.round(t.duration_min * leg.km / leg.totalKm)) }];
+      });
+    } catch (error) {
+      priced = [];
+      console.warn('Segment fares unavailable', error.message);
+    }
+    const all = [...trips, ...priced];
+    // Cheapest / fastest badges and how much each option saves against the dearest one.
+    const ranked = new Map(rankOptions(all.map((t) => ({ id: t.trip_id, fare: Number(t.fare), duration_min: t.duration_min }))).map((o) => [o.id, o]));
+    return { trips: all.map((t) => ({ ...t, badges: ranked.get(t.trip_id)?.badges || [], saving: ranked.get(t.trip_id)?.saving || 0 })) };
   },
 });
