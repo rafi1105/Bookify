@@ -14,13 +14,16 @@ const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 function Schedule({ onDone, onClose }) {
   const routes = useApi('/api/operator/routes');
-  const buses = useApi('/api/operator/buses');
   const [f, setF] = useState({ permissionId: '', busId: '', time: '08:00', days: [0, 1, 2, 3, 4, 5, 6], from: dhakaToday(1), until: addDays(dhakaToday(1), 6), fare: '' });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const approved = (routes.data?.permissions || []).filter((p) => p.status === 'APPROVED');
   const perm = approved.find((p) => p.id === f.permissionId);
-  const ready = !(routes.loading || buses.loading) && approved.length > 0;
+  // Ask which buses already run a trip at the chosen first departure (Dhaka time is UTC+6, no daylight saving).
+  const durationMin = perm?.approved_duration_min;
+  const window_ = durationMin && f.time && f.from ? `?at=${encodeURIComponent(`${f.from}T${f.time}:00+06:00`)}&minutes=${durationMin}` : '';
+  const buses = useApi(`/api/operator/buses${window_}`);
+  const ready = !(routes.loading || (buses.loading && !buses.data)) && approved.length > 0;
   const matching = (buses.data?.buses || []).filter((b) => b.status === 'ACTIVE' && (!perm || b.bus_type === perm.bus_type));
 
   async function save(e) {
@@ -35,7 +38,7 @@ function Schedule({ onDone, onClose }) {
   return (
     <Modal title="Publish trips" subtitle="Create departures for a route across a date range." size="lg" onClose={onClose}
       {...(ready ? { onSubmit: save, submitLabel: 'Publish trips', busy, error } : {})}>
-      {(routes.loading || buses.loading) ? <Skeleton lines={5} /> : !approved.length ? (
+      {(routes.loading || (buses.loading && !buses.data)) ? <Skeleton lines={5} /> : !approved.length ? (
         <Alert kind="warn">You need an approved route first. Request one under Routes and fares and wait for the admin to approve it.</Alert>
       ) : (
         <div className="modal-sections">
@@ -44,8 +47,15 @@ function Schedule({ onDone, onClose }) {
               <Field label="Route and class" id="s-route"><select id="s-route" required className="select" value={f.permissionId} onChange={(e) => { const p = approved.find((x) => x.id === e.target.value); setF({ ...f, permissionId: e.target.value, busId: '', fare: p ? String(p.approved_fare) : '' }); }}>
                 <option value="">Select…</option>{approved.map((p) => <option key={p.id} value={p.id}>{p.origin} → {p.destination} · {COACH_LABEL[p.bus_type]} · {formatDuration(p.approved_duration_min)} (max {formatBDT(p.approved_fare)})</option>)}</select></Field>
               <Field label="Bus" id="s-bus" hint={perm && !matching.length ? `Add an available ${COACH_LABEL[perm.bus_type]} bus first.` : perm ? `A bus is free again ${formatDuration(perm.approved_duration_min)} after it departs.` : undefined}><select id="s-bus" required className="select" value={f.busId} onChange={(e) => setF({ ...f, busId: e.target.value })}>
-                <option value="">Select…</option>{matching.map((b) => <option key={b.id} value={b.id}>{b.name} · {b.reg_no}</option>)}</select></Field>
+                <option value="">Select…</option>{matching.map((b) => <option key={b.id} value={b.id}>{b.assigned ? 'Assigned · ' : ''}{b.name} · {b.reg_no}</option>)}</select></Field>
             </div>
+            {matching.some((b) => b.assigned) && (
+              <ul className="assigned-list" aria-label="Buses already assigned">
+                {matching.filter((b) => b.assigned).map((b) => (
+                  <li key={b.id} className="row small"><CalendarClock size={14} aria-hidden="true" /> <strong>{b.name}</strong> is assigned: {b.assigned.route} · {formatDateTime(b.assigned.departure_at)}</li>
+                ))}
+              </ul>
+            )}
           </ModalSection>
           <ModalSection title="Schedule">
             <div className="form-grid">

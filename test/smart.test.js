@@ -76,3 +76,15 @@ test('a hold can be priced for the stretch ridden, never above the trip fare', a
   await assert.rejects(db.query(`select * from public.bk_set_segment_fare($1,$2,1001)`, [rider, bk.id]), /Invalid fare/);
   await assert.rejects(db.query(`select * from public.bk_set_segment_fare(gen_random_uuid(),$1,100)`, [bk.id]), /not found/);
 });
+
+test('the buses API marks a bus that already runs a trip in the window', async () => {
+  // The overlap rule published trips use: a bus is busy while another trip's [departure, arrival) overlaps.
+  const db = await freshDatabase();
+  const w = await world(db);
+  const t = (await db.query(`select departure_at, arrival_at from public.trips where id = $1`, [w.trip])).rows[0];
+  const overlaps = async (from, to) => (await db.query(`select count(*)::int n from public.trips where bus_id = $1 and status <> 'CANCELLED' and departure_at < $3 and arrival_at > $2`,
+    [w.bus, from, to])).rows[0].n;
+  assert.equal(await overlaps(t.departure_at, new Date(t.departure_at.getTime() + 3600e3)), 1);
+  assert.equal(await overlaps(t.arrival_at, new Date(t.arrival_at.getTime() + 3600e3)), 0);
+  assert.equal(await overlaps(t.departure_at, new Date(t.departure_at.getTime() + 3600e3)) && (await db.query(`select count(*)::int n from public.trips where bus_id = $1`, [w.spare])).rows[0].n, 0);
+});

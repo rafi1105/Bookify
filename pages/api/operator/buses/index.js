@@ -12,7 +12,19 @@ export default route({
     const rows = unwrap(await db().from('buses')
       .select('id,code,name,model_no,reg_no,bus_type,status,condition,image_url,amenities,bus_capacities(capacity_value,seat_layout_json)')
       .eq('vendor_id', vendor.id).order('created_at', { ascending: false }));
-    return { buses: rows.map((b) => ({ ...b, capacity: b.bus_capacities?.capacity_value, layout: b.bus_capacities?.seat_layout_json, bus_capacities: undefined })) };
+    // With ?at=<ISO time>&minutes=<journey length>, mark buses that already run a trip in that window,
+    // so the vendor can see which buses are taken (the same overlap rule as publishing trips).
+    const at = new Date(String(req.query.at || ''));
+    const minutes = Number(req.query.minutes);
+    let taken = new Map();
+    if (!Number.isNaN(at.getTime()) && Number.isFinite(minutes) && minutes >= 15 && minutes <= 1440 && rows.length) {
+      const end = new Date(at.getTime() + minutes * 60000);
+      const busy = unwrap(await db().from('trips').select('bus_id,departure_at,arrival_at,routes(start_point,end_point)')
+        .in('bus_id', rows.map((b) => b.id)).neq('status', 'CANCELLED')
+        .lt('departure_at', end.toISOString()).gt('arrival_at', at.toISOString()).order('departure_at'));
+      for (const t of busy) if (!taken.has(t.bus_id)) taken.set(t.bus_id, { departure_at: t.departure_at, arrival_at: t.arrival_at, route: [t.routes?.start_point, t.routes?.end_point].filter(Boolean).join(' → ') });
+    }
+    return { buses: rows.map((b) => ({ ...b, assigned: taken.get(b.id) || null, capacity: b.bus_capacities?.capacity_value, layout: b.bus_capacities?.seat_layout_json, bus_capacities: undefined })) };
   },
   async POST(req) {
     const { vendor } = await requireVendor(req);

@@ -431,3 +431,4 @@
   .route-map-canvas { height: 240px; }
 }
 .saving-text { color: var(--ok, #047857); }
+.assigned-list { list-style: none; margin: var(--s-3) 0 0; padding: 0; display: grid; gap: var(--s-2); color: var(--warn, #b45309); }
