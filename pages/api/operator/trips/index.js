@@ -40,7 +40,7 @@ export default route({
     const days = Array.isArray(b.days) ? b.days.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6) : [];
     const result = unwrap(await db().rpc('bk_create_schedule', {
       p_vendor: vendor.id, p_bus: uuid(b.busId, 'Bus'), p_permission: uuid(b.permissionId, 'Route'), p_departure: b.time,
-      p_days: days, p_from: isoDate(b.from, 'Start date'), p_until: isoDate(b.until, 'End date'),
+      p_days: days, p_from: isoDate(b.from, 'Start date'), p_until: b.never ? null : isoDate(b.until, 'End date'),
       p_fare: money(b.fare, { min: 50, max: 20000, label: 'Fare' }),
     }));
     return result;

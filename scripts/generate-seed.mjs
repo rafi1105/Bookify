@@ -231,6 +231,9 @@ begin
       perm_ids := perm_ids || jsonb_build_object(p->>'key', pid);
     end loop;
 
+    -- The seeded fleet runs several buses on one route at the same time; skip the 30 minute gap rule for it.
+    perform set_config('bookify.seed_mode', 'on', true);
+
     -- 5. Trips for the next 14 days (a bus/route schedule that already exists is left alone)
     for s in select * from jsonb_array_elements(d->'schedules') loop
       if not exists (select 1 from public.trip_schedules

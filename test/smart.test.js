@@ -109,7 +109,7 @@ test('a late trip alerts its vendor once, suggests only idle same-class buses, a
   assert.equal(n[0].payload.delay_min, 45);
   assert.equal(n[0].read_at, null);
   // The spare bus gets busy at the same time: no longer suggested.
-  await db.query(`select public.bk_create_schedule($1,$2,$3,'09:00',array[0,1,2,3,4,5,6]::smallint[],$4::date,$4::date,1000)`, [w.vendor, w.spare, w.perm, w.day]);
+  await db.query(`select public.bk_create_schedule($1,$2,$3,'09:40',array[0,1,2,3,4,5,6]::smallint[],$4::date,$4::date,1000)`, [w.vendor, w.spare, w.perm, w.day]);
   await db.query(`update public.trips set traffic_delay_min = 20 where id = $1`, [w.trip]);
   n = (await db.query(`select * from public.notifications`)).rows;
   assert.equal(n[0].payload.replacements.length, 0);

@@ -1,6 +1,6 @@
 import TripStatus from '../../src/components/TripStatus.jsx';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { CalendarClock } from 'lucide-react';
 import DataTable from '../../src/components/DataTable.jsx';
 import { ConfirmModal } from '../../src/components/BusActions.jsx';
@@ -14,7 +14,8 @@ const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 function Schedule({ onDone, onClose }) {
   const routes = useApi('/api/operator/routes');
-  const [f, setF] = useState({ permissionId: '', busId: '', time: '08:00', days: [0, 1, 2, 3, 4, 5, 6], from: dhakaToday(1), until: addDays(dhakaToday(1), 6), fare: '' });
+  const [f, setF] = useState({ permissionId: '', busId: '', time: '08:00', days: [0, 1, 2, 3, 4, 5, 6], from: dhakaToday(1), until: addDays(dhakaToday(1), 6), never: false, fare: '' });
+  const [routeQuery, setRouteQuery] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const approved = (routes.data?.permissions || []).filter((p) => p.status === 'APPROVED');
@@ -24,6 +25,18 @@ function Schedule({ onDone, onClose }) {
   const window_ = durationMin && f.time && f.from ? `?at=${encodeURIComponent(`${f.from}T${f.time}:00+06:00`)}&minutes=${durationMin}` : '';
   const buses = useApi(`/api/operator/buses${window_}`);
   const ready = !(routes.loading || (buses.loading && !buses.data)) && approved.length > 0;
+  // Route picker: type to filter, options grouped by route so each class sits under its route.
+  const routeGroups = useMemo(() => {
+    const words = routeQuery.toLowerCase().split(/\s+/).filter(Boolean);
+    const groups = new Map();
+    for (const p of approved) {
+      const hay = `${p.origin} ${p.destination} ${COACH_LABEL[p.bus_type]}`.toLowerCase();
+      if (p.id !== f.permissionId && !words.every((w) => hay.includes(w))) continue;
+      const key = `${p.origin} → ${p.destination}`;
+      groups.set(key, [...(groups.get(key) || []), p]);
+    }
+    return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [approved, routeQuery, f.permissionId]);
   const matching = (buses.data?.buses || []).filter((b) => b.status === 'ACTIVE' && (!perm || b.bus_type === perm.bus_type));
 
   async function save(e) {
@@ -44,8 +57,10 @@ function Schedule({ onDone, onClose }) {
         <div className="modal-sections">
           <ModalSection title="Route and bus">
             <div className="form-grid">
-              <Field label="Route and class" id="s-route"><select id="s-route" required className="select" value={f.permissionId} onChange={(e) => { const p = approved.find((x) => x.id === e.target.value); setF({ ...f, permissionId: e.target.value, busId: '', fare: p ? String(p.approved_fare) : '' }); }}>
-                <option value="">Select…</option>{approved.map((p) => <option key={p.id} value={p.id}>{p.origin} → {p.destination} · {COACH_LABEL[p.bus_type]} · {formatDuration(p.approved_duration_min)} (max {formatBDT(p.approved_fare)})</option>)}</select></Field>
+              <Field label="Route and class" id="s-route" hint={routeQuery && !routeGroups.length ? 'No approved route matches. Clear the search.' : `${approved.length} approved route${approved.length === 1 ? '' : 's'} and classes. Type to narrow the list.`}>
+                <input type="search" className="input route-search" placeholder="Search city or class, e.g. dhaka ac" aria-label="Search routes and classes" value={routeQuery} onChange={(e) => setRouteQuery(e.target.value)} />
+                <select id="s-route" required className="select" value={f.permissionId} onChange={(e) => { const p = approved.find((x) => x.id === e.target.value); setF({ ...f, permissionId: e.target.value, busId: '', fare: p ? String(p.approved_fare) : '' }); }}>
+                <option value="">Select…</option>{routeGroups.map(([label, items]) => <optgroup key={label} label={label}>{items.map((p) => <option key={p.id} value={p.id}>{COACH_LABEL[p.bus_type]} · {formatDuration(p.approved_duration_min)} (max {formatBDT(p.approved_fare)})</option>)}</optgroup>)}</select></Field>
               <Field label="Bus" id="s-bus" hint={perm && !matching.length ? `Add an available ${COACH_LABEL[perm.bus_type]} bus first.` : perm ? `A bus is free again ${formatDuration(perm.approved_duration_min)} after it departs.` : undefined}><select id="s-bus" required className="select" value={f.busId} onChange={(e) => setF({ ...f, busId: e.target.value })}>
                 <option value="">Select…</option>{matching.map((b) => <option key={b.id} value={b.id}>{b.assigned ? 'Assigned · ' : ''}{b.name} · {b.reg_no}</option>)}</select></Field>
             </div>
@@ -62,13 +77,43 @@ function Schedule({ onDone, onClose }) {
               <Field label="Departure time (Dhaka)" id="s-time"><input id="s-time" type="time" required className="input" value={f.time} onChange={(e) => setF({ ...f, time: e.target.value })} /></Field>
               <Field label="Fare per seat (BDT)" id="s-fare"><input id="s-fare" type="number" required className="input" value={f.fare} onChange={(e) => setF({ ...f, fare: e.target.value })} /></Field>
               <Field label="First date" id="s-from"><input id="s-from" type="date" required min={dhakaToday()} className="input" value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} /></Field>
-              <Field label="Last date" id="s-until"><input id="s-until" type="date" required min={f.from} max={addDays(f.from, 90)} className="input" value={f.until} onChange={(e) => setF({ ...f, until: e.target.value })} /></Field>
+              <Field label="Last date" id="s-until" hint={f.never ? 'Repeats on the chosen days until you stop it under Repeating schedules.' : undefined}>
+                <input id="s-until" type="date" required={!f.never} disabled={f.never} min={f.from} max={addDays(f.from, 90)} className="input" value={f.never ? '' : f.until} onChange={(e) => setF({ ...f, until: e.target.value })} />
+                <label className="checkbox checkbox-inline"><input type="checkbox" checked={f.never} onChange={(e) => setF({ ...f, never: e.target.checked })} /> Never (keep running)</label>
+              </Field>
             </div>
             <div className="stack-s"><span className="field-label">Runs on</span><div className="row">{DAYS.map((d, i) => <button type="button" key={d} className="chip" aria-pressed={f.days.includes(i)} onClick={() => toggle(i)}>{d}</button>)}</div></div>
           </ModalSection>
         </div>
       )}
     </Modal>
+  );
+}
+
+function Repeating({ onChanged }) {
+  const { data, reload } = useApi('/api/operator/schedules');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const list = data?.schedules || [];
+  if (!list.length) return null;
+  async function stop(id) {
+    setBusy(id); setError('');
+    try { await api(`/api/operator/schedules?id=${id}`, { method: 'DELETE' }); reload(); onChanged(); } catch (err) { setError(err.message); }
+    setBusy('');
+  }
+  return (
+    <section className="stack-s" aria-label="Repeating schedules">
+      <h2 className="h3">Repeating schedules</h2>
+      {error && <Alert kind="error">{error}</Alert>}
+      <ul className="assigned-list">
+        {list.map((s) => (
+          <li key={s.id} className="row small">
+            <CalendarClock size={14} aria-hidden="true" /> <strong>{s.origin} → {s.destination}</strong> · {s.time} · {s.days.map((d) => DAYS[d]).join(', ')} · {s.bus} ({s.regNo}) · never ends
+            <Button variant="ghost" size="small" disabled={busy === s.id} onClick={() => stop(s.id)}>Stop repeating</Button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -124,6 +169,7 @@ export default function OperatorTrips() {
   const { loading, error, data, reload } = useApi(`/api/operator/trips?scope=${scope}`);
   const [modal, setModal] = useState(null);
   const [notice, setNotice] = useState('');
+  const [repeatKey, setRepeatKey] = useState(0);
   const columns = (sc) => [
     { key: 'dep', label: 'Departure', sort: (t) => t.departureAt, className: 'nowrap', render: (t) => formatDateTime(t.departureAt) },
     { key: 'route', label: 'Route', sort: (t) => `${t.origin} ${t.destination}`, render: (t) => <strong>{t.origin} → {t.destination}</strong> },
@@ -145,12 +191,13 @@ export default function OperatorTrips() {
     <OperatorShell title="Trips" subtitle="Published departures, passenger manifests and cancellations." actions={<Button onClick={() => setModal({ kind: 'schedule' })}>Publish trips</Button>}>
       {notice && <Alert kind="ok">{notice}</Alert>}
       <div className="tabs" role="tablist">{['upcoming', 'past'].map((s) => <button key={s} role="tab" className="tab" aria-selected={scope === s} onClick={() => setScope(s)}>{s === 'upcoming' ? 'Upcoming' : 'Past'}</button>)}</div>
+      <Repeating key={`rep-${repeatKey}`} onChanged={reload} />
       {loading ? <Skeleton lines={6} /> : error ? <ErrorState error={error} onRetry={reload} /> : (
         <DataTable rows={data.trips} columns={columns(scope)} filters={filters} dateField={(t) => t.departureAt} initialSort={{ key: 'dep', dir: scope === 'past' ? 'desc' : 'asc' }} key={scope}
           searchPlaceholder="Search route, bus or registration" searchText={(t) => `${t.origin} ${t.destination} ${t.bus} ${t.regNo}`}
           empty={<EmptyState icon={CalendarClock} title={`No ${scope} trips`}>{scope === 'upcoming' ? 'Publish trips to put your buses on sale.' : 'Completed trips appear here.'}</EmptyState>} />
       )}
-      {modal?.kind === 'schedule' && <Schedule onClose={() => setModal(null)} onDone={(n) => { setModal(null); setNotice(`${n} trip${n === 1 ? '' : 's'} published.`); reload(); }} />}
+      {modal?.kind === 'schedule' && <Schedule onClose={() => setModal(null)} onDone={(n) => { setModal(null); setNotice(`${n} trip${n === 1 ? '' : 's'} published.`); setRepeatKey((k) => k + 1); reload(); }} />}
       {modal?.kind === 'fare' && <EditFare trip={modal.trip} url={`/api/operator/trips/${modal.trip.id}`} onClose={() => setModal(null)} onDone={() => { setModal(null); setNotice('Fare updated.'); reload(); }} />}
       {modal?.kind === 'delete' && <ConfirmModal title="Delete this trip?" message={`${modal.trip.origin} → ${modal.trip.destination}, ${formatDateTime(modal.trip.departureAt)} has no bookings and will be removed. This cannot be undone.`}
         onClose={() => setModal(null)} onConfirm={async () => { await api(`/api/operator/trips/${modal.trip.id}`, { method: 'DELETE' }); setModal(null); setNotice('Trip deleted.'); reload(); }} />}

@@ -6,6 +6,8 @@ import { ensureSim } from './sim.js';
 export async function syncTripStatus() {
   try {
     await ensureSim();
+    // Keep never-ending schedules stocked with trips. Needs the 20261219 migration; ignored until then.
+    try { await db().rpc('bk_extend_open_schedules'); } catch { /* not migrated yet */ }
     return unwrap(await db().rpc('bk_sync_trip_status'));
   } catch (error) {
     console.error('Trip status sync failed', error.message);
