@@ -759,6 +759,26 @@
 .mini-map-body .live-map-canvas { height: 100%; width: 100%; }
 .mini-map-loading { height: 100%; display: grid; place-items: center; padding: 12px; text-align: center; }
 .proxy-name-badge { display: inline-flex; align-items: center; gap: 6px; color: #6d28d9; }
+
+/* Redesigned Publish trips modal */
+.pub-route-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; max-height: 220px; overflow-y: auto; padding-right: 4px; }
+.pub-route-card { display: flex; flex-direction: column; gap: 5px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease; }
+.pub-route-card:hover { border-color: var(--brand); }
+.pub-route-card.is-selected { border-color: var(--brand); background: var(--brand-soft); box-shadow: 0 0 0 2px rgba(10, 125, 85, 0.16); }
+.pub-route-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.pub-route-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pub-route-count { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.pub-count-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; background: var(--surface-2); border: 1px solid var(--line); color: var(--muted); }
+.pub-count-pill.has-buses { background: var(--brand-soft); border-color: rgba(10, 125, 85, 0.28); color: var(--brand-strong); }
+.pub-sched-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3); align-items: start; }
+.pub-fixed-fare { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-height: 40px; padding: 7px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); }
+.pub-fixed-fare strong { font-size: 14px; color: var(--ink); line-height: 1.2; }
+.pub-day-presets { gap: 4px; }
+.pub-days-row { flex-wrap: wrap; gap: 6px; }
+.pub-summary { padding: 10px 12px; border-radius: 10px; background: var(--brand-soft); border: 1px solid rgba(10, 125, 85, 0.28); color: var(--brand-strong); line-height: 1.45; }
+@media (max-width: 640px) {
+  .pub-route-grid, .pub-sched-grid { grid-template-columns: 1fr; }
+}
 @media (max-width: 760px) {
   .mini-map-dock:not(.mini-map-full) { width: 250px; height: 185px; left: 12px; bottom: 12px; }
   .mini-map-pill { left: 12px; bottom: 12px; }

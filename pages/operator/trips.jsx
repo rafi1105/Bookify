@@ -13,9 +13,14 @@ import { useToast } from '../../src/context/ToastContext.jsx';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-function Schedule({ onDone, onClose }) {
+function corridorKey(a, b, busType = '') {
+  const pair = [String(a || '').trim().toLowerCase(), String(b || '').trim().toLowerCase()].sort().join('|');
+  return busType ? `${pair}|${busType}` : pair;
+}
+
+function Schedule({ onDone, onClose, upcomingTrips = [], repeatingSchedules = [] }) {
   const routes = useApi('/api/operator/routes');
-  const [f, setF] = useState({ permissionId: '', busId: '', time: '08:00', days: [0, 1, 2, 3, 4, 5, 6], from: dhakaToday(1), until: addDays(dhakaToday(1), 6), never: false, fare: '' });
+  const [f, setF] = useState({ permissionId: '', busId: '', time: '08:00', days: [0, 1, 2, 3, 4, 5, 6], from: dhakaToday(), until: addDays(dhakaToday(), 6), never: false, fare: '' });
   const [routeQuery, setRouteQuery] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -52,36 +57,109 @@ function Schedule({ onDone, onClose }) {
     } catch (err) { setError(err.message); setBusy(false); }
   }
   const toggle = (d) => setF({ ...f, days: f.days.includes(d) ? f.days.filter((x) => x !== d) : [...f.days, d] });
+  const chosenBus = matching.find((b) => b.id === f.busId);
+  const flatRoutes = useMemo(() => routeGroups.flatMap(([, items]) => items), [routeGroups]);
+
+  // 2-way synced bus count per corridor (Dhaka → Bogura and Bogura → Dhaka count as the same route).
+  const corridorCounts = useMemo(() => {
+    const sets = new Map();
+    const add = (origin, dest, busType, busKey) => {
+      if (!origin || !dest || !busKey) return;
+      const k = corridorKey(origin, dest, busType || '');
+      if (!sets.has(k)) sets.set(k, new Set());
+      sets.get(k).add(String(busKey));
+      const allK = corridorKey(origin, dest);
+      if (!sets.has(allK)) sets.set(allK, new Set());
+      sets.get(allK).add(String(busKey));
+    };
+    for (const t of upcomingTrips) {
+      if (!t || t.status === 'CANCELLED' || t.status === 'COMPLETED') continue;
+      add(t.origin, t.destination, t.busType || t.bus_type, t.busId || t.bus_id || t.regNo || t.bus);
+    }
+    for (const s of repeatingSchedules) {
+      if (!s) continue;
+      add(s.origin, s.destination, s.busType || s.bus_type, s.busId || s.bus_id || s.regNo || s.bus);
+    }
+    return sets;
+  }, [upcomingTrips, repeatingSchedules]);
 
   return (
-    <Modal title="Publish trips" subtitle="Create departures for a route across a date range." size="lg" onClose={onClose}
-      {...(ready ? { onSubmit: save, submitLabel: 'Publish trips', busy, error } : {})}>
+    <Modal title="Publish trips" subtitle="Create departures for an approved route across a date range." size="lg" onClose={onClose}
+      {...(ready ? { onSubmit: save, submitLabel: 'Publish trips', submitDisabled: !f.permissionId || !f.busId || !f.days.length, busy, error } : {})}>
       {(routes.loading || (buses.loading && !buses.data)) ? <Skeleton lines={5} /> : !approved.length ? (
         <Alert kind="warn">You need an approved route first. Request one under Routes and fares and wait for the admin to approve it.</Alert>
       ) : (
         <div className="modal-sections">
-          <ModalSection title="Route and bus">
-            <div className="form-grid">
-              <Field label="Route and class" id="s-route" hint={routeQuery && !routeGroups.length ? 'No approved route matches. Clear the search.' : `${approved.length} approved route${approved.length === 1 ? '' : 's'} and classes. Type to narrow the list.`}>
-                <input type="search" className="input route-search" placeholder="Search city or class, e.g. dhaka ac" aria-label="Search routes and classes" value={routeQuery} onChange={(e) => setRouteQuery(e.target.value)} />
-                <select id="s-route" required className="select" value={f.permissionId} onChange={(e) => { const p = approved.find((x) => x.id === e.target.value); setF({ ...f, permissionId: e.target.value, busId: '', fare: p ? String(p.approved_fare) : '' }); }}>
-                <option value="">Select…</option>{routeGroups.map(([label, items]) => <optgroup key={label} label={label}>{items.map((p) => <option key={p.id} value={p.id}>{COACH_LABEL[p.bus_type]} · {formatDuration(p.approved_duration_min)} (max {formatBDT(p.approved_fare)})</option>)}</optgroup>)}</select></Field>
-              <Field label="Bus" id="s-bus" hint={perm && !matching.length ? `Add an available ${COACH_LABEL[perm.bus_type]} bus first.` : perm ? `${freeBuses.length} free · ${bookedBuses.length} booked already in this schedule.` : undefined}>
-                <select id="s-bus" required className="select" value={f.busId} onChange={(e) => setF({ ...f, busId: e.target.value })}>
-                  <option value="">Select…</option>
-                  {freeBuses.length > 0 && (
-                    <optgroup label={`Available (${freeBuses.length})`}>
-                      {freeBuses.map((b) => <option key={b.id} value={b.id}>{b.name} · {b.reg_no}</option>)}
-                    </optgroup>
-                  )}
-                  {bookedBuses.length > 0 && (
-                    <optgroup label={`Booked already (${bookedBuses.length})`}>
-                      {bookedBuses.map((b) => <option key={b.id} value={b.id}>Booked already · {b.name} · {b.reg_no} ({b.assigned.route})</option>)}
-                    </optgroup>
-                  )}
-                </select>
-              </Field>
-            </div>
+          <ModalSection title="1. Choose route and class">
+            <input
+              type="search"
+              className="input route-search"
+              placeholder="Search city or class, e.g. dhaka ac or rajshahi"
+              aria-label="Search routes and classes"
+              value={routeQuery}
+              onChange={(e) => setRouteQuery(e.target.value)}
+            />
+            {flatRoutes.length ? (
+              <div className="pub-route-grid" role="radiogroup" aria-label="Approved routes and classes">
+                {flatRoutes.map((p) => {
+                  const selected = p.id === f.permissionId;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`pub-route-card${selected ? ' is-selected' : ''}`}
+                      onClick={() => setF({ ...f, permissionId: p.id, busId: '', fare: String(p.approved_fare) })}
+                    >
+                      <div className="pub-route-top">
+                        <strong>{p.origin} → {p.destination}</strong>
+                        <Badge tone={selected ? 'ok' : 'brand'}>{COACH_LABEL[p.bus_type] || p.bus_type}</Badge>
+                      </div>
+                      <div className="pub-route-meta small muted">
+                        <span>{formatDuration(p.approved_duration_min)}</span>
+                        <span>Max {formatBDT(p.approved_fare)}</span>
+                      </div>
+                      {(() => {
+                        const clsCount = corridorCounts.get(corridorKey(p.origin, p.destination, p.bus_type))?.size || 0;
+                        const totalCount = corridorCounts.get(corridorKey(p.origin, p.destination))?.size || 0;
+                        return (
+                          <div className="pub-route-count small">
+                            <span className={`pub-count-pill${clsCount > 0 ? ' has-buses' : ''}`}>
+                              <Bus size={11} aria-hidden="true" />
+                              {clsCount > 0 ? `${clsCount} ${COACH_LABEL[p.bus_type]} active` : `No ${COACH_LABEL[p.bus_type]} scheduled`}
+                            </span>
+                            {totalCount > clsCount && (
+                              <span className="muted">({totalCount} total 2-way)</span>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="small muted">No approved route matches &ldquo;{routeQuery}&rdquo;. Try clearing your search.</p>
+            )}
+          </ModalSection>
+
+          <ModalSection title="2. Assign bus">
+            <Field label="Bus" id="s-bus" hint={perm && !matching.length ? `Add an available ${COACH_LABEL[perm.bus_type]} bus first.` : perm ? `${freeBuses.length} free · ${bookedBuses.length} booked already in this schedule.` : 'Choose a route above to filter matching buses.'}>
+              <select id="s-bus" required className="select" disabled={!perm} value={f.busId} onChange={(e) => setF({ ...f, busId: e.target.value })}>
+                <option value="">{perm ? 'Select a bus…' : 'Pick a route first…'}</option>
+                {freeBuses.length > 0 && (
+                  <optgroup label={`Available (${freeBuses.length})`}>
+                    {freeBuses.map((b) => <option key={b.id} value={b.id}>{b.name} · {b.reg_no}</option>)}
+                  </optgroup>
+                )}
+                {bookedBuses.length > 0 && (
+                  <optgroup label={`Booked already (${bookedBuses.length})`}>
+                    {bookedBuses.map((b) => <option key={b.id} value={b.id}>Booked already · {b.name} · {b.reg_no} ({b.assigned.route})</option>)}
+                  </optgroup>
+                )}
+              </select>
+            </Field>
             {bookedBuses.length > 0 && (
               <ul className="assigned-list" aria-label="Buses already booked">
                 {bookedBuses.map((b) => (
@@ -90,18 +168,49 @@ function Schedule({ onDone, onClose }) {
               </ul>
             )}
           </ModalSection>
-          <ModalSection title="Schedule">
-            <div className="form-grid">
-              <Field label="Departure time (Dhaka)" id="s-time"><input id="s-time" type="time" required className="input" value={f.time} onChange={(e) => setF({ ...f, time: e.target.value })} /></Field>
-              <Field label="Fare per seat (BDT)" id="s-fare"><input id="s-fare" type="number" required className="input" value={f.fare} onChange={(e) => setF({ ...f, fare: e.target.value })} /></Field>
-              <Field label="First date" id="s-from"><input id="s-from" type="date" required min={dhakaToday()} className="input" value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} /></Field>
-              <Field label="Last date" id="s-until" hint={f.never ? 'Repeats on the chosen days until you stop it under Repeating schedules.' : undefined}>
-                <input id="s-until" type="date" required={!f.never} disabled={f.never} min={f.from} max={addDays(f.from, 90)} className="input" value={f.never ? '' : f.until} onChange={(e) => setF({ ...f, until: e.target.value })} />
-                <label className="checkbox checkbox-inline"><input type="checkbox" checked={f.never} onChange={(e) => setF({ ...f, never: e.target.checked })} /> Never (keep running)</label>
+
+          <ModalSection title="3. Schedule & fixed fare">
+            <div className="pub-sched-grid">
+              <Field label="Departure time (Dhaka)" id="s-time">
+                <input id="s-time" type="time" required className="input" value={f.time} onChange={(e) => setF({ ...f, time: e.target.value })} />
               </Field>
+              <div className="field">
+                <span className="field-label">Fare per seat (fixed)</span>
+                <div className="pub-fixed-fare">
+                  <strong>{perm ? formatBDT(perm.approved_fare) : '—'}</strong>
+                  <span className="small muted">{perm ? 'Admin-approved route price' : 'Select a route above'}</span>
+                </div>
+              </div>
+              <Field label="Run until" id="s-until" hint={f.never ? 'Repeats until stopped under Repeating schedules.' : `Starts today (${f.from}) automatically.`}>
+                <input id="s-until" type="date" required={!f.never} disabled={f.never} min={f.from} max={addDays(f.from, 90)} className="input" value={f.never ? '' : f.until} onChange={(e) => setF({ ...f, until: e.target.value })} />
+                <label className="checkbox checkbox-inline"><input type="checkbox" checked={f.never} onChange={(e) => setF({ ...f, never: e.target.checked })} /> Keep running (Never ends)</label>
+              </Field>
+              <div className="field">
+                <span className="field-label">Parking / start terminal</span>
+                <div className="pub-fixed-fare">
+                  <strong>{perm ? `${perm.origin} Terminal` : '—'}</strong>
+                  <span className="small muted">{perm ? `Bus parks at ${perm.origin} for this route` : 'Matches route origin'}</span>
+                </div>
+              </div>
             </div>
-            <div className="stack-s"><span className="field-label">Runs on</span><div className="row">{DAYS.map((d, i) => <button type="button" key={d} className="chip" aria-pressed={f.days.includes(i)} onClick={() => toggle(i)}>{d}</button>)}</div></div>
+            <div className="stack-s">
+              <div className="row-between">
+                <span className="field-label">Runs on</span>
+                <div className="row pub-day-presets">
+                  <button type="button" className="btn btn-ghost btn-small" onClick={() => setF({ ...f, days: [0, 1, 2, 3, 4, 5, 6] })}>Every day</button>
+                  <button type="button" className="btn btn-ghost btn-small" onClick={() => setF({ ...f, days: [0, 1, 2, 3, 4] })}>Weekdays</button>
+                  <button type="button" className="btn btn-ghost btn-small" onClick={() => setF({ ...f, days: [5, 6] })}>Weekend</button>
+                </div>
+              </div>
+              <div className="row pub-days-row">{DAYS.map((d, i) => <button type="button" key={d} className="chip" aria-pressed={f.days.includes(i)} onClick={() => toggle(i)}>{d}</button>)}</div>
+            </div>
           </ModalSection>
+
+          {perm && (
+            <div className="pub-summary small">
+              <strong>{perm.origin} → {perm.destination}</strong> ({COACH_LABEL[perm.bus_type]}) · {chosenBus ? chosenBus.name : 'No bus selected'} · <strong>{f.time}</strong> · Fixed fare <strong>{formatBDT(perm.approved_fare)}</strong> · Parked at <strong>{perm.origin}</strong> · {f.never ? 'Starts today (repeating)' : `Today to ${f.until}`}
+            </div>
+          )}
         </div>
       )}
     </Modal>
@@ -301,7 +410,7 @@ export default function OperatorTrips() {
           )}
         </>
       )}
-      {modal?.kind === 'schedule' && <Schedule onClose={() => setModal(null)} onDone={(n) => { setModal(null); toast.success(`${n} trip${n === 1 ? '' : 's'} published.`); schedules.reload(); reload(); }} />}
+      {modal?.kind === 'schedule' && <Schedule upcomingTrips={data?.trips || []} repeatingSchedules={schedules.data?.schedules || []} onClose={() => setModal(null)} onDone={(n) => { setModal(null); toast.success(`${n} trip${n === 1 ? '' : 's'} published.`); schedules.reload(); reload(); }} />}
       {modal?.kind === 'fare' && <EditFare trip={modal.trip} url={`/api/operator/trips/${modal.trip.id}`} onClose={() => setModal(null)} onDone={() => { setModal(null); toast.success('Fare updated.'); reload(); }} />}
       {modal?.kind === 'delete' && <ConfirmModal title="Delete this trip?" message={`${modal.trip.origin} → ${modal.trip.destination}, ${formatDateTime(modal.trip.departureAt)} has no bookings and will be removed. This cannot be undone.`}
         onClose={() => setModal(null)} onConfirm={async () => { await api(`/api/operator/trips/${modal.trip.id}`, { method: 'DELETE' }); setModal(null); toast.success('Trip deleted.'); reload(); }} />}
