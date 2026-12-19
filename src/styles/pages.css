@@ -6,9 +6,6 @@
 .grid-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--s-4); }
 .grid-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--s-4); }
 
-/* Auth */
-.auth-wrap { display: grid; place-items: start center; padding: var(--s-7) var(--s-4); }
-.auth-card { width: 100%; max-width: 440px; }
 
 /* Home */
 .hero { background: linear-gradient(180deg, var(--brand-soft), var(--page)); padding: var(--s-7) 0 var(--s-5); }
