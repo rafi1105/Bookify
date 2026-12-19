@@ -3,9 +3,12 @@
 // Tiles: tile.openstreetmap.org is free but meant for light use (see its tile usage policy). For real
 // traffic switch NEXT_PUBLIC_MAP_TILE_URL to a provider with a free tier (MapTiler, Stadia Maps,
 // Thunderforest) or your own tile server; the README lists how to get each key.
-export const TILE_URL = process.env.NEXT_PUBLIC_MAP_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-export const TILE_ATTRIBUTION = process.env.NEXT_PUBLIC_MAP_TILE_ATTRIBUTION
-  || '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+const DEFAULT_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const DEFAULT_TILE_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+const rawTileUrl = String(process.env.NEXT_PUBLIC_MAP_TILE_URL || '').trim();
+const rawAttribution = String(process.env.NEXT_PUBLIC_MAP_TILE_ATTRIBUTION || '').trim();
+export const TILE_URL = /^https?:\/\//i.test(rawTileUrl) ? rawTileUrl : DEFAULT_TILE_URL;
+export const TILE_ATTRIBUTION = rawAttribution && rawAttribution !== '#' ? rawAttribution : DEFAULT_TILE_ATTRIBUTION;
 export const TILE_MAX_ZOOM = Number(process.env.NEXT_PUBLIC_MAP_TILE_MAX_ZOOM || 19);
 
 // Simulated traffic jams on the live map. On unless set to "off".
