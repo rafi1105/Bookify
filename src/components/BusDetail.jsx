@@ -1,16 +1,18 @@
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Armchair, Bus, CalendarClock, CheckCircle2, MapPin, Percent, XCircle } from 'lucide-react';
+import { ArrowLeft, Armchair, Bus, CalendarClock, CalendarPlus, CheckCircle2, MapPin, Percent, XCircle } from 'lucide-react';
 import DataTable from './DataTable.jsx';
-import { EditBusModal } from './BusActions.jsx';
+import { AssignBusModal, EditBusModal, UpdateBusStatusModal } from './BusActions.jsx';
 import SeatMap from './SeatMap.jsx';
 import { Panel } from './Dashboard.jsx';
 import { STATE_META } from './FleetBoard.jsx';
 import { Badge, Button, ErrorState, Skeleton, Stat } from './ui.jsx';
+import { useToast } from '../context/ToastContext.jsx';
 import RouteTrack from './RouteTrack.jsx';
 import { Until } from './Clock.jsx';
 import { useLive } from '../lib/useLive.js';
 import { useSim } from '../lib/sim.js';
+import { DEFAULT_DAILY_RATE } from '../lib/charter.js';
 import { COACH_LABEL, formatBDT, formatDateTime, formatDuration, formatTime } from '../lib/format.js';
 
 const PHASE = { upcoming: ['Upcoming', 'info'], running: ['Running', 'warn'], completed: ['Completed', 'ok'], cancelled: ['Cancelled', 'danger'] };
@@ -22,7 +24,7 @@ function Row({ label, children }) {
 
 // Position is derived from the trip schedule (departure, journey time) and the latest status update.
 // There is no GPS: the page says so.
-function Position({ live, bus, updatedAt, speed }) {
+function Position({ live, bus, updatedAt, speed, canAssign, onAssign }) {
   const meta = STATE_META[live?.state] || STATE_META.AVAILABLE;
   const trip = live?.currentTrip;
   const next = live?.nextTrip;
@@ -39,7 +41,14 @@ function Position({ live, bus, updatedAt, speed }) {
           <div className="stack-s">
             <p>Parked. Next trip: <strong>{next.origin} → {next.destination}</strong>, {formatDateTime(next.departure_at)}. <Until at={next.departure_at} prefix="Departs in" /></p>
           </div>
-        ) : <p className="muted">Parked, with no trips scheduled.</p>}
+        ) : (
+          <div className="row-between bus-free-banner">
+            <p className="muted">Parked, with no trips scheduled.</p>
+            {canAssign && bus.status === 'ACTIVE' && (
+              <Button size="small" onClick={onAssign}><CalendarPlus size={15} aria-hidden="true" /> Assign to a trip</Button>
+            )}
+          </div>
+        )}
         {next && next.dep_delay_min > 0 && <p className="fleet-note fleet-note-alert">Next trip {next.origin} → {next.destination} is delayed {formatDuration(next.dep_delay_min)}: now departs {formatTime(next.departure_at)} (scheduled {formatTime(next.scheduled_departure_at)}){next.waiting_for_bus ? '. The bus has not yet arrived from its previous trip' : ''}.</p>}
         {bus.condition !== 'NORMAL' && !trip && <p className="fleet-note">{bus.conditionNote || 'No details given'} <span className="muted">· updated {bus.conditionUpdatedAt ? formatDateTime(bus.conditionUpdatedAt) : ''}</span></p>}
         <p className="muted small">Position comes from the trip&apos;s departure time and journey time plus the latest status update by the operator or an admin. There is no GPS tracking. Refreshes every {speed > 1 ? `5 seconds (simulation ${speed}x)` : 'minute'}{updatedAt ? `, last updated ${updatedAt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}.</p>
@@ -48,10 +57,11 @@ function Position({ live, bus, updatedAt, speed }) {
   );
 }
 
-export default function BusDetail({ endpoint, backHref, backLabel, patchUrl }) {
+export default function BusDetail({ endpoint, backHref, backLabel, patchUrl, canAssign = false, admin = false }) {
   const sim = useSim();
+  const toast = useToast();
   const { loading, error, data, reload, updatedAt } = useLive(endpoint, { interval: sim.speed > 1 ? 5000 : 60000 });
-  const [editing, setEditing] = useState(false);
+  const [modal, setModal] = useState(null);
   const columns = useMemo(() => [
     { key: 'dep', label: 'Departure', sort: (t) => t.departureAt, className: 'nowrap', render: (t) => <>{formatDateTime(t.departureAt)}{t.depDelayMin > 0 && <div className="small muted">scheduled {formatTime(t.scheduledDepartureAt)}</div>}</> },
     { key: 'route', label: 'Route', sort: (t) => `${t.origin} ${t.destination}`, render: (t) => <strong>{t.origin} → {t.destination}</strong> },
@@ -70,7 +80,13 @@ export default function BusDetail({ endpoint, backHref, backLabel, patchUrl }) {
     <div className="stack">
       <div className="row-between">
         <Link href={backHref} className="back-link"><ArrowLeft size={16} aria-hidden="true" /> {backLabel}</Link>
-        <Button variant="secondary" size="small" onClick={() => setEditing(true)}>Edit details</Button>
+        <div className="row">
+          {canAssign && bus.status === 'ACTIVE' && (
+            <Button size="small" onClick={() => setModal('assign')}><CalendarPlus size={15} aria-hidden="true" /> Assign to trip</Button>
+          )}
+          <Button variant="secondary" size="small" onClick={() => setModal('status')}>Update status</Button>
+          <Button variant="secondary" size="small" onClick={() => setModal('edit')}>Edit details</Button>
+        </div>
       </div>
 
       <div className="kpi-row">
@@ -83,7 +99,7 @@ export default function BusDetail({ endpoint, backHref, backLabel, patchUrl }) {
 
       <div className="dash-grid">
         <div className="stack">
-          <Position live={live} bus={bus} updatedAt={updatedAt} speed={sim.speed} />
+          <Position live={live} bus={bus} updatedAt={updatedAt} speed={sim.speed} canAssign={canAssign} onAssign={() => setModal('assign')} />
           <Panel title="Trip history" flush>
             {!trips.length ? <p className="panel-empty muted">This bus has no trips yet.</p> : (
               <DataTable rows={trips} columns={columns} filters={filters} dateField={(t) => t.departureAt} pageSize={10}
@@ -114,6 +130,7 @@ export default function BusDetail({ endpoint, backHref, backLabel, patchUrl }) {
               <Row label="Seats">{bus.capacity}</Row>
               {bus.operator && <Row label="Operator">{bus.operator}</Row>}
               <Row label="Availability"><Badge tone={bus.status === 'ACTIVE' ? 'ok' : 'danger'}>{bus.status === 'ACTIVE' ? 'Available' : bus.status === 'OFF_DUTY' ? 'Off duty' : bus.status}</Badge></Row>
+              <Row label="Vacation charter">{bus.charterEnabled ? <Badge tone="ok">{formatBDT(bus.charterRatePerDay || DEFAULT_DAILY_RATE[bus.busType] || 18000)} / day</Badge> : <span className="muted">Not enabled</span>}</Row>
               <Row label="Added">{formatDateTime(bus.createdAt)}</Row>
               {bus.amenities.length > 0 && <Row label="Amenities"><span className="row">{bus.amenities.map((a) => <Badge key={a}>{a}</Badge>)}</span></Row>}
             </dl>
@@ -121,7 +138,9 @@ export default function BusDetail({ endpoint, backHref, backLabel, patchUrl }) {
           <Panel title="Seat layout"><SeatMap layout={bus.layout} readOnly /></Panel>
         </div>
       </div>
-      {editing && <EditBusModal bus={{ ...bus, reg_no: bus.regNo, model_no: bus.modelNo, image_url: bus.imageUrl }} patchUrl={patchUrl} onClose={() => setEditing(false)} onDone={() => { setEditing(false); reload(); }} />}
+      {modal === 'edit' && <EditBusModal bus={{ ...bus, reg_no: bus.regNo, model_no: bus.modelNo, image_url: bus.imageUrl }} patchUrl={patchUrl} onClose={() => setModal(null)} onDone={() => { setModal(null); toast.success('Bus details updated.'); reload(); }} />}
+      {modal === 'status' && <UpdateBusStatusModal bus={bus} live={live} patchUrl={patchUrl} admin={admin} onClose={() => setModal(null)} onDone={() => { setModal(null); toast.success('Bus status updated.'); reload(); }} />}
+      {modal === 'assign' && <AssignBusModal bus={bus} onClose={() => setModal(null)} onDone={(n) => { setModal(null); toast.success(`${n} trip${n === 1 ? '' : 's'} assigned to ${bus.name}.`); reload(); }} />}
     </div>
   );
 }

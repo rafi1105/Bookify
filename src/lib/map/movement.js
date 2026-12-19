@@ -1,5 +1,6 @@
 import { createRun, advance, remainingMs, punctuality } from './trafficSim.js';
 import { measure, pointAt, locate } from './geo.js';
+import { STOP_DWELL_MIN } from './corridors.js';
 
 const MIN = 60000;
 
@@ -36,9 +37,16 @@ export class BusTracker {
       const tripId = bus.current_trip.id;
       if (!it || it.tripId !== tripId || it.roadKey !== bus.roadKey) {
         const line = road ? measure(road.coords) : null;
+        const stops = line && Array.isArray(road?.waypoints) && road.waypoints.length > 2
+          ? road.waypoints.slice(1, -1)
+              .filter((wp) => wp?.point)
+              .map((wp) => ({ km: locate(line, wp.point).km, name: wp.name || 'Stop', dwellMin: STOP_DWELL_MIN }))
+              .filter((s) => s.km > 2 && s.km < line.length - 2)
+              .sort((a, b) => a.km - b.km)
+          : [];
         it = {
           tripId, roadKey: bus.roadKey, line, straight: road?.source === 'STRAIGHT', shownKm: null, gps: null,
-          run: line ? createRun({ key: bus.roadKey, lengthKm: line.length, durationMin: bus.current_trip.duration_min, departMs: Date.parse(bus.current_trip.departure_at), jams: this.jams }) : null,
+          run: line ? createRun({ key: bus.roadKey, lengthKm: line.length, durationMin: bus.current_trip.duration_min, departMs: Date.parse(bus.current_trip.departure_at), jams: this.jams, stops }) : null,
         };
         this.items.set(bus.id, it);
       }
@@ -65,7 +73,7 @@ export class BusTracker {
       const trip = bus.current_trip;
       const m = movingMs(trip, { state: bus.state, conditionAt: bus.condition_updated_at }, now);
       const live = it.gps && real - it.gps.localMs < 2 * MIN;
-      let point; let heading = 0; let speed = 0; let km = null; let source;
+      let point; let heading = 0; let speed = 0; let km = null; let source; let stoppedAt = null; let dwellLeftMin = 0;
       if (live) {
         source = 'GPS';
         speed = it.gps.speedKmh ?? 0;
@@ -78,7 +86,9 @@ export class BusTracker {
         source = 'SIMULATED';
         const r = advance(it.run, m.moving);
         km = r.km;
-        speed = m.halted ? 0 : m.jamLeft > 0 ? 3 : r.speedKmh;
+        stoppedAt = r.stoppedAt || null;
+        dwellLeftMin = r.dwellLeftMin || 0;
+        speed = m.halted ? 0 : stoppedAt ? 0 : m.jamLeft > 0 ? 3 : r.speedKmh;
       }
       if (km !== null) {
         it.shownKm = it.shownKm === null || Math.abs(km - it.shownKm) > 3 ? km : it.shownKm + (km - it.shownKm) * 0.2;
@@ -95,6 +105,7 @@ export class BusTracker {
         id, bus, point, heading, speedKmh: Math.round(speed), source, km, lengthKm: it.line?.length ?? null,
         progress: it.line && km !== null ? Math.min(100, (km / it.line.length) * 100) : trip.progress,
         etaMs: eta, punctuality: punctuality(eta ?? scheduled, scheduled, m.halted), jammed: m.jamLeft > 0, straight: it.straight,
+        stoppedAt, dwellLeftMin,
       });
     }
     return out;

@@ -10,6 +10,7 @@ import { DhakaClock } from './Clock.jsx';
 const NAV = [
   { href: '/', label: 'Book a ticket' },
   { href: '/routes', label: 'Routes' },
+  { href: '/charter', label: 'Vacation charter' },
   { href: '/manage-booking', label: 'Manage booking' },
   { href: '/help', label: 'Help' },
 ];
@@ -55,6 +56,7 @@ export default function Header() {
                   {profile?.role_id === ROLE_VENDOR && <Link href="/operator" role="menuitem">Operator dashboard</Link>}
                   {profile?.role_id === ROLE_ADMIN && <Link href="/admin" role="menuitem">Admin dashboard</Link>}
                   <Link href="/account/bookings" role="menuitem">My bookings</Link>
+                  <Link href="/charter?tab=mine" role="menuitem">My charter requests</Link>
                   <Link href="/account" role="menuitem">Profile</Link>
                   <button role="menuitem" onClick={signOut}>Sign out</button>
                 </div>

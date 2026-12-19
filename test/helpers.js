@@ -8,6 +8,7 @@ export const LIVE_MAP = '20261125120000_bookify_live_map.sql';
 export const HARDENING = '20261128120000_bookify_hardening.sql';
 export const SMART = '20261218120000_bookify_smart.sql';
 export const RULES = '20261219120000_bookify_schedule_rules.sql';
+export const CHARTER = '20261219150000_bookify_charter_offers.sql';
 
 export async function freshDatabase(legacy = 'full') {
   const db = new PGlite();
@@ -28,7 +29,7 @@ export async function freshDatabase(legacy = 'full') {
     create role anon; create role authenticated; create role service_role bypassrls;
     create publication supabase_realtime;
   `);
-  const files = legacy === 'none' ? ['20261124120000_bookify_v2_production.sql', LIVE_MAP, HARDENING, SMART, RULES] : ['20261016_init_bookify_schema.sql', '20261124120000_bookify_v2_production.sql', LIVE_MAP, HARDENING, SMART, RULES];
+  const files = legacy === 'none' ? ['20261124120000_bookify_v2_production.sql', LIVE_MAP, HARDENING, SMART, RULES, CHARTER] : ['20261016_init_bookify_schema.sql', '20261124120000_bookify_v2_production.sql', LIVE_MAP, HARDENING, SMART, RULES, CHARTER];
   for (const file of files) {
     // uuid-ossp and pgcrypto are not bundled with the embedded engine; gen_random_uuid() is built in.
     const sql = readFileSync(new URL('../supabase/migrations/' + file, import.meta.url), 'utf8')

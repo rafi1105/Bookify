@@ -48,13 +48,36 @@ export function rankOptions(options) {
   const cheapest = Math.min(...priced.map((o) => o.fare));
   const dearest = Math.max(...priced.map((o) => o.fare));
   const fastest = Math.min(...priced.map((o) => o.duration_min));
+  const maxAmenities = Math.max(0, ...priced.map((o) => Number(o.amenity_count || 0)));
   return priced
-    .map((o) => ({
-      ...o,
-      badges: [...(o.fare === cheapest ? ['cheapest'] : []), ...(o.duration_min === fastest && o.fare !== cheapest ? ['fastest'] : [])],
-      saving: dearest - o.fare,
-    }))
+    .map((o) => {
+      const amenities = Number(o.amenity_count || 0);
+      const badges = [
+        ...(o.has_offer ? ['offer'] : []),
+        ...(maxAmenities > 0 && amenities === maxAmenities ? ['most_amenities'] : []),
+        ...(o.fare === cheapest ? ['cheapest'] : []),
+        ...(o.duration_min === fastest && o.fare !== cheapest ? ['fastest'] : []),
+      ];
+      return {
+        ...o,
+        badges,
+        saving: dearest - o.fare,
+      };
+    })
     .sort((a, b) => a.fare - b.fare || a.duration_min - b.duration_min);
+}
+
+// Default smart ordering for passenger search: active offers first, then most amenities, then lowest fare, then earliest departure.
+export function compareRecommended(a, b) {
+  const offerDiff = (b.has_offer ? 1 : 0) - (a.has_offer ? 1 : 0);
+  if (offerDiff !== 0) return offerDiff;
+  const offerPctDiff = Number(b.offer_pct || 0) - Number(a.offer_pct || 0);
+  if (offerPctDiff !== 0) return offerPctDiff;
+  const amenityDiff = (b.amenities?.length || 0) - (a.amenities?.length || 0);
+  if (amenityDiff !== 0) return amenityDiff;
+  const fareDiff = Number(a.fare) - Number(b.fare);
+  if (fareDiff !== 0) return fareDiff;
+  return new Date(a.departure_at) - new Date(b.departure_at);
 }
 
 // Ordered stop names for fare maths: the route's start city first, then its stops. A boarding point

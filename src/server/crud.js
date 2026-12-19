@@ -25,8 +25,26 @@ export async function updateBus(actor, vendorId, id, b) {
   if ('modelNo' in b) patch.model_no = text(b.modelNo, { min: 1, max: 100, label: 'Model' });
   if ('imageUrl' in b) patch.image_url = imageUrl(b.imageUrl);
   if ('amenities' in b) patch.amenities = (Array.isArray(b.amenities) ? b.amenities : []).filter((a) => typeof a === 'string').map((a) => a.trim().slice(0, 40)).filter(Boolean).slice(0, 10);
+  if ('charterEnabled' in b) patch.charter_enabled = Boolean(b.charterEnabled);
+  if ('charterRatePerDay' in b) {
+    if (b.charterRatePerDay === '' || b.charterRatePerDay === null || b.charterRatePerDay === undefined) {
+      patch.charter_rate_per_day = null;
+    } else {
+      const rate = Number(b.charterRatePerDay);
+      if (!Number.isFinite(rate) || rate < 1000 || rate > 500000) {
+        throw new HttpError(400, 'Charter daily rate must be between 1,000 and 500,000 BDT');
+      }
+      patch.charter_rate_per_day = Math.round(rate * 100) / 100;
+    }
+  }
   if (!Object.keys(patch).length) return;
-  const rows = unwrap(await scoped(db().from('buses').update(patch).eq('id', id), vendorId).select('id'));
+  let result = await scoped(db().from('buses').update(patch).eq('id', id), vendorId).select('id');
+  if (result.error && /charter_enabled|charter_rate_per_day/i.test(result.error.message || '')) {
+    const { charter_enabled: _ce, charter_rate_per_day: _cr, ...basePatch } = patch;
+    if (!Object.keys(basePatch).length) return;
+    result = await scoped(db().from('buses').update(basePatch).eq('id', id), vendorId).select('id');
+  }
+  const rows = unwrap(result);
   if (!rows.length) throw new HttpError(404, 'Bus not found');
   await audit(actor, 'BUS_UPDATED', 'bus', id, patch);
 }

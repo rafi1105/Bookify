@@ -7,11 +7,16 @@ const one = (v) => (Array.isArray(v) ? v[0] : v);
 // Everything known about one bus, from real data only: its record, current state derived from trip timing
 // and status updates, its trips (past and upcoming) and its status history. No GPS and no simulation.
 export async function busDetail(id, vendorId) {
-  let query = db().from('buses')
-    .select('id,code,name,model_no,reg_no,bus_type,status,condition,condition_note,condition_updated_at,image_url,amenities,created_at,vendor_id,bus_capacities(capacity_value,seat_layout_json),bus_operators(operator_name)')
-    .eq('id', id);
+  const baseCols = 'id,code,name,model_no,reg_no,bus_type,status,condition,condition_note,condition_updated_at,image_url,amenities,created_at,vendor_id,bus_capacities(capacity_value,seat_layout_json),bus_operators(operator_name)';
+  let query = db().from('buses').select(`${baseCols},charter_enabled,charter_rate_per_day`).eq('id', id);
   if (vendorId) query = query.eq('vendor_id', vendorId);
-  const bus = unwrap(await query.maybeSingle());
+  let res = await query.maybeSingle();
+  if (res.error && /charter_enabled|charter_rate_per_day/i.test(res.error.message || '')) {
+    let fallback = db().from('buses').select(baseCols).eq('id', id);
+    if (vendorId) fallback = fallback.eq('vendor_id', vendorId);
+    res = await fallback.maybeSingle();
+  }
+  const bus = unwrap(res);
   if (!bus) throw new HttpError(404, 'Bus not found');
 
   await syncTripStatus();
@@ -43,6 +48,7 @@ export async function busDetail(id, vendorId) {
       id: bus.id, code: bus.code, name: bus.name, modelNo: bus.model_no, regNo: bus.reg_no, busType: bus.bus_type, status: bus.status,
       condition: bus.condition, conditionNote: bus.condition_note, conditionUpdatedAt: bus.condition_updated_at, imageUrl: bus.image_url,
       amenities: bus.amenities || [], createdAt: bus.created_at, operator: one(bus.bus_operators)?.operator_name, vendorId: bus.vendor_id,
+      charterEnabled: Boolean(bus.charter_enabled), charterRatePerDay: bus.charter_rate_per_day != null ? Number(bus.charter_rate_per_day) : null,
       capacity, layout: one(bus.bus_capacities)?.seat_layout_json,
     },
     live: live && { state: live.state, currentTrip: live.current_trip, nextTrip: live.next_trip, freeAt: live.free_at },

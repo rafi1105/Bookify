@@ -38,17 +38,17 @@ export function jamsAt(key, lengthKm, atMs, { enabled = true } = {}) {
   if (!enabled || !(lengthKm > 4)) return [];
   const cur = Math.floor(atMs / SLOT_MS);
   const out = [];
-  const perSlot = Math.max(1, Math.round(lengthKm / 120));
+  const perSlot = Math.max(2, Math.round(lengthKm / 75));
   for (let s = cur - 4; s <= cur; s += 1) {
     const r = rng(`${key}|${s}`);
     const roll = r();
-    const count = roll < 0.3 ? 0 : roll < 0.8 ? perSlot : perSlot + 1;
+    const count = roll < 0.1 ? 0 : roll < 0.65 ? perSlot : perSlot + 2;
     for (let j = 0; j < count; j += 1) {
       const startsAt = s * SLOT_MS + r() * SLOT_MS;
-      const endsAt = startsAt + (20 + r() * 80) * MIN;
-      const center = lengthKm * (0.06 + 0.88 * r());
-      const len = Math.min(lengthKm * 0.2, 1 + r() * 4.5);
-      const level = r() < 0.45 ? 'heavy' : 'moderate';
+      const endsAt = startsAt + (25 + r() * 95) * MIN;
+      const center = lengthKm * (0.05 + 0.9 * r());
+      const len = Math.min(lengthKm * 0.25, 2 + r() * 7.5);
+      const level = r() < 0.55 ? 'heavy' : 'moderate';
       if (atMs < startsAt || atMs >= endsAt) continue;
       out.push({ id: `${key}|${s}|${j}`, fromKm: Math.max(0, center - len / 2), toKm: Math.min(lengthKm, center + len / 2), level, startsAt, endsAt, simulated: true });
     }
@@ -87,8 +87,18 @@ export function cruiseKmh(lengthKm, durationMin) {
 
 // One trip's simulated run. `movingMs` is time since departure minus time the bus stood still for
 // reported delays (the same "moving time" the fleet playground uses).
-export function createRun({ key, lengthKm, durationMin, departMs, jams = true }) {
-  return { key, lengthKm, departMs, jams, cruise: cruiseKmh(lengthKm, durationMin), t: 0, km: 0, cacheSlot: null, cacheJams: [] };
+// `stops`: optional sorted array of `{ km, name, dwellMin }` intermediate stoppages where the bus
+// waits unconditionally (even with zero passengers).
+export function createRun({ key, lengthKm, durationMin, departMs, jams = true, stops = [] }) {
+  const cleanStops = (Array.isArray(stops) ? stops : [])
+    .filter((s) => s && Number.isFinite(s.km) && s.km > 0 && s.km < lengthKm)
+    .map((s) => ({ km: s.km, name: s.name || 'Stop', dwellMin: Number(s.dwellMin) > 0 ? Number(s.dwellMin) : 10 }))
+    .sort((a, b) => a.km - b.km);
+  return {
+    key, lengthKm, departMs, jams, cruise: cruiseKmh(lengthKm, durationMin),
+    t: 0, km: 0, cacheSlot: null, cacheJams: [],
+    stops: cleanStops, stopIdx: 0, dwellLeftMs: 0, stoppedAt: null,
+  };
 }
 
 function jamsFor(run, atMs) {
@@ -102,26 +112,70 @@ export function speedAt(run, km, atMs) {
 }
 
 // Move the run forward to `movingMs` and return where the bus is and how fast it goes.
+// When the bus reaches any intermediate stoppage in `run.stops`, it waits for the full `dwellMin`
+// (default 10 simulated minutes) regardless of passenger count.
 export function advance(run, movingMs) {
   const target = Math.max(0, movingMs);
-  if (target < run.t) { run.t = 0; run.km = 0; }
+  if (target < run.t) {
+    run.t = 0; run.km = 0;
+    run.stopIdx = 0; run.dwellLeftMs = 0; run.stoppedAt = null;
+  }
   while (run.t + STEP_MS <= target && run.km < run.lengthKm) {
+    if (run.dwellLeftMs > 0) {
+      const wait = Math.min(STEP_MS, run.dwellLeftMs);
+      run.dwellLeftMs -= wait;
+      run.t += wait;
+      if (run.dwellLeftMs <= 0) { run.dwellLeftMs = 0; run.stoppedAt = null; }
+      continue;
+    }
     const v = speedAt(run, run.km, run.departMs + run.t);
-    run.km = Math.min(run.lengthKm, run.km + (v * STEP_MS) / 3600000);
+    const nextKm = Math.min(run.lengthKm, run.km + (v * STEP_MS) / 3600000);
+    const nextStop = run.stops?.[run.stopIdx];
+    if (nextStop && nextKm >= nextStop.km && run.km < nextStop.km) {
+      const dist = nextStop.km - run.km;
+      const driveMs = v > 0 ? Math.min(STEP_MS, (dist / v) * 3600000) : STEP_MS;
+      run.km = nextStop.km;
+      run.t += driveMs;
+      run.stoppedAt = nextStop.name;
+      run.dwellLeftMs = nextStop.dwellMin * MIN;
+      run.stopIdx += 1;
+      continue;
+    }
+    run.km = nextKm;
     run.t += STEP_MS;
   }
-  if (run.km >= run.lengthKm) return { km: run.lengthKm, speedKmh: 0, arrived: true };
+  if (run.km >= run.lengthKm) return { km: run.lengthKm, speedKmh: 0, arrived: true, stoppedAt: null, dwellLeftMin: 0 };
+  const rem = target - run.t;
+  if (run.dwellLeftMs > 0) {
+    const leftMs = run.dwellLeftMs - rem;
+    if (leftMs > 0) {
+      return { km: run.km, speedKmh: 0, arrived: false, stoppedAt: run.stoppedAt, dwellLeftMin: Math.ceil(leftMs / MIN) };
+    }
+    // Remainder finishes the current stop dwell; don't jump ahead with stale speed.
+    return { km: run.km, speedKmh: 0, arrived: false, stoppedAt: null, dwellLeftMin: 0 };
+  }
   const at = run.departMs + target;
   const v = speedAt(run, run.km, at);
-  const km = Math.min(run.lengthKm, run.km + (v * (target - run.t)) / 3600000);
-  return { km, speedKmh: km >= run.lengthKm ? 0 : v, arrived: km >= run.lengthKm };
+  let km = Math.min(run.lengthKm, run.km + (v * rem) / 3600000);
+  const nextStop = run.stops?.[run.stopIdx];
+  if (nextStop && km >= nextStop.km && run.km < nextStop.km) {
+    return { km: nextStop.km, speedKmh: 0, arrived: false, stoppedAt: nextStop.name, dwellLeftMin: nextStop.dwellMin };
+  }
+  return { km, speedKmh: km >= run.lengthKm ? 0 : v, arrived: km >= run.lengthKm, stoppedAt: null, dwellLeftMin: 0 };
 }
 
 // Expected time to cover the rest of the road. Jams known right now count only within the next 40 km;
-// further ones will probably have cleared by the time the bus gets there.
+// further ones will probably have cleared by the time the bus gets there. Also includes mandatory
+// dwell time at any current or upcoming intermediate stoppages.
 export function remainingMs(run, fromKm, atMs) {
   const jams = jamsFor(run, atMs).filter((j) => j.toKm >= fromKm && j.fromKm <= fromKm + 40);
-  let ms = 0;
+  let ms = Math.max(0, run.dwellLeftMs || 0);
+  if (Array.isArray(run.stops)) {
+    for (let i = run.stopIdx || 0; i < run.stops.length; i += 1) {
+      const s = run.stops[i];
+      if (s.km >= fromKm) ms += s.dwellMin * MIN;
+    }
+  }
   const step = 0.5;
   for (let km = fromKm; km < run.lengthKm; km += step) {
     const d = Math.min(step, run.lengthKm - km);

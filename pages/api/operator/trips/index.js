@@ -38,11 +38,73 @@ export default route({
     const b = req.body || {};
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.time || '')) throw new HttpError(400, 'Choose a departure time');
     const days = Array.isArray(b.days) ? b.days.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6) : [];
-    const result = unwrap(await db().rpc('bk_create_schedule', {
-      p_vendor: vendor.id, p_bus: uuid(b.busId, 'Bus'), p_permission: uuid(b.permissionId, 'Route'), p_departure: b.time,
-      p_days: days, p_from: isoDate(b.from, 'Start date'), p_until: b.never ? null : isoDate(b.until, 'End date'),
-      p_fare: money(b.fare, { min: 50, max: 20000, label: 'Fare' }),
-    }));
-    return result;
+    const from = isoDate(b.from, 'Start date');
+    const until = b.never ? null : isoDate(b.until, 'End date');
+    const fare = money(b.fare, { min: 50, max: 20000, label: 'Fare' });
+    const busId = uuid(b.busId, 'Bus');
+    const permissionId = uuid(b.permissionId, 'Route');
+
+    const callCreate = async (params) => {
+      const res = await db().rpc('bk_create_schedule', params);
+      // If the database does not yet have the 20261219120000 schedule rules migration applied,
+      // `p_until = null` ("Never") is rejected by the older function; fall back to a 60-day horizon.
+      if (params.p_until === null && res.error && /date range starting today or later|end date at most 90 days later/i.test(res.error.message || '') && !/\(or Never\)/i.test(res.error.message || '')) {
+        const until60 = new Date(new Date(`${params.p_from}T12:00:00Z`).getTime() + 60 * 86400000).toISOString().slice(0, 10);
+        return unwrap(await db().rpc('bk_create_schedule', { ...params, p_until: until60 }));
+      }
+      return unwrap(res);
+    };
+
+    const outbound = await callCreate({
+      p_vendor: vendor.id,
+      p_bus: busId,
+      p_permission: permissionId,
+      p_departure: b.time,
+      p_days: days,
+      p_from: from,
+      p_until: until,
+      p_fare: fare,
+    });
+
+    // Optional two-way return-trip auto-sync: schedule the reverse approved route on the same bus
+    // after the chosen turnaround break (in minutes).
+    let returnResult = null;
+    if (b.returnPermissionId) {
+      const retPermId = uuid(b.returnPermissionId, 'Return route');
+      const turnaroundMin = Math.min(360, Math.max(10, Number(b.turnaroundMin) || 60));
+      const outPerm = unwrap(await db().from('route_permissions').select('approved_duration_min').eq('id', permissionId).eq('vendor_id', vendor.id).maybeSingle());
+      const retPerm = unwrap(await db().from('route_permissions').select('approved_fare').eq('id', retPermId).eq('vendor_id', vendor.id).eq('status', 'APPROVED').maybeSingle());
+      if (outPerm && retPerm) {
+        const [h, m] = b.time.split(':').map(Number);
+        const totalMin = h * 60 + m + Number(outPerm.approved_duration_min || 0) + turnaroundMin;
+        const dayOffset = Math.floor(totalMin / 1440);
+        const remMin = totalMin % 1440;
+        const retTime = `${String(Math.floor(remMin / 60)).padStart(2, '0')}:${String(remMin % 60).padStart(2, '0')}`;
+        const shiftDate = (d, offset) => (d && offset ? new Date(new Date(`${d}T12:00:00Z`).getTime() + offset * 86400000).toISOString().slice(0, 10) : d);
+        const retDays = dayOffset ? [...new Set(days.map((d) => (d + dayOffset) % 7))].sort((a, z) => a - z) : days;
+        const retFare = Math.min(fare, Number(retPerm.approved_fare));
+        returnResult = await callCreate({
+          p_vendor: vendor.id,
+          p_bus: busId,
+          p_permission: retPermId,
+          p_departure: retTime,
+          p_days: retDays,
+          p_from: shiftDate(from, dayOffset),
+          p_until: shiftDate(until, dayOffset),
+          p_fare: retFare >= 50 ? retFare : Number(retPerm.approved_fare),
+        });
+      }
+    }
+
+    if (returnResult) {
+      return {
+        ...outbound,
+        trips_created: Number(outbound.trips_created || 0) + Number(returnResult.trips_created || 0),
+        outbound_trips: Number(outbound.trips_created || 0),
+        return_trips: Number(returnResult.trips_created || 0),
+        return_schedule_id: returnResult.schedule_id || null,
+      };
+    }
+    return outbound;
   },
 });

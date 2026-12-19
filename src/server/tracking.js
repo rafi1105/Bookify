@@ -6,7 +6,22 @@ import { syncTripStatus } from './tripSync.js';
 import { roadBetween } from './geo.js';
 import { operatorColor } from '../lib/map/config.js';
 import { haversineKm } from '../lib/map/geo.js';
+import { lookupPlace } from '../lib/map/places.js';
+import { resolveTerminal } from '../lib/map/terminals.js';
 import { levelFromSpeed } from '../lib/map/trafficSim.js';
+import { activeProxyByTrip } from './proxies.js';
+
+const DEFAULT_TERMINAL = resolveTerminal('Dhaka');
+function spreadParkedOffset(index, total) {
+  if (total <= 1) return [-0.0022, 0];
+  // Neat parking bay rows cleanly south of the terminal hub so labels never overlap.
+  const cols = Math.min(4, total);
+  const row = Math.floor(index / cols);
+  const col = index % cols;
+  const x = (col - (cols - 1) / 2) * 0.0028;
+  const y = -0.0022 - row * 0.0019;
+  return [y, x];
+}
 
 export const GPS_FRESH_MS = 2 * 60000;
 
@@ -95,6 +110,22 @@ export async function snapshot(staff) {
   }
   const operators = new Map();
   const buses = [];
+  const parkedGroups = new Map();
+  for (const bus of fleet) {
+    if (bus.current_trip) continue;
+    const gps = gpsById.get(bus.id);
+    if (gps) continue;
+    const term = resolveTerminal(bus.next_trip?.origin || 'Dhaka', bus.next_trip?.destination || '') || DEFAULT_TERMINAL;
+    const locKey = term ? term.name : (bus.next_trip?.origin || 'Dhaka');
+    if (!parkedGroups.has(locKey)) parkedGroups.set(locKey, []);
+    parkedGroups.get(locKey).push(bus.id);
+  }
+  const parkedSlot = new Map();
+  for (const ids of parkedGroups.values()) {
+    ids.forEach((id, idx) => parkedSlot.set(id, { idx, total: ids.length }));
+  }
+
+  const proxyMap = await activeProxyByTrip().catch(() => new Map());
   for (const bus of fleet) {
     const m = metaById.get(bus.id) || {};
     const op = m.bus_operators || {};
@@ -108,10 +139,33 @@ export async function snapshot(staff) {
       if (road) { roads[road.key] = { coords: road.coords, distanceKm: road.distanceKm, durationMin: road.durationMin, source: road.source, waypoints: road.waypoints }; roadKey = road.key; }
     }
     const gps = gpsById.get(bus.id) || null;
+    let parked = null;
+    if (!bus.current_trip) {
+      const originName = bus.next_trip?.origin || 'Dhaka';
+      const term = resolveTerminal(originName, bus.next_trip?.destination || '') || DEFAULT_TERMINAL;
+      const basePt = gps ? [gps.lat, gps.lng] : (term?.point || lookupPlace(originName) || DEFAULT_TERMINAL.point);
+      const slot = parkedSlot.get(bus.id);
+      const [dLat, dLng] = gps || !slot ? [0, 0] : spreadParkedOffset(slot.idx, slot.total);
+      const point = [basePt[0] + dLat, basePt[1] + dLng];
+      const nextDepMs = bus.next_trip ? new Date(bus.next_trip.departure_at).getTime() : null;
+      const onBreak = Boolean(bus.next_trip && nextDepMs && nextDepMs - Date.now() <= 2 * 3600000 && nextDepMs > Date.now());
+      const untowed = bus.condition === 'ACCIDENT' || bus.condition === 'BREAKDOWN';
+      parked = {
+        point,
+        location: gps ? 'Last GPS fix' : (term?.name || `${originName} counter`),
+        terminalName: gps ? null : (term?.name || `${originName} Bus Terminal`),
+        terminalShort: gps ? null : (term?.short || `${originName} Terminal`),
+        terminalPoint: gps ? null : basePt,
+        status: untowed ? bus.condition : onBreak ? 'ON_BREAK' : bus.status === 'OFF_DUTY' ? 'OFF_DUTY' : 'PARKED',
+        untowed,
+        onBreak,
+      };
+    }
+    const proxy = bus.current_trip ? (proxyMap.get(bus.current_trip.id) || null) : null;
     buses.push({
       id: bus.id, code: bus.code, name: bus.name, reg_no: bus.reg_no, operator_id: op.id || null, operator: bus.operator, color,
       state: bus.state, condition: bus.condition, condition_note: bus.condition_note, condition_updated_at: bus.condition_updated_at,
-      current_trip: bus.current_trip, next_trip: bus.next_trip, roadKey,
+      current_trip: bus.current_trip, next_trip: bus.next_trip, roadKey, parked, proxy,
       gps: gps && { lat: gps.lat, lng: gps.lng, speedKmh: gps.speed_kmh, heading: gps.heading, at: gps.recorded_at },
       tracker: m.bus_trackers ? { lastSeenAt: m.bus_trackers.last_seen_at } : null,
     });

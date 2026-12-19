@@ -138,9 +138,9 @@ export function Modal({ title, subtitle, onClose, size = 'md', onSubmit, submitL
   const body = (
     <>
       <div className="modal-body">
-        {error && <Alert kind="error">{error}</Alert>}
         {children}
       </div>
+      {error && <div className="modal-error"><Alert kind="error">{error}</Alert></div>}
       {(onSubmit || footer) && (
         <div className="modal-footer">
           {onSubmit ? (

@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Bus, MapPin, Search, TriangleAlert } from 'lucide-react';
-import { Badge, Button, EmptyState, ErrorState, Field, Modal, Skeleton } from './ui.jsx';
-import { ConfirmModal, EditBusModal } from './BusActions.jsx';
+import { Bus, CalendarPlus, CheckCircle2, MapPin, Navigation, RefreshCw, Search, TriangleAlert } from 'lucide-react';
+import { Badge, Button, EmptyState, ErrorState, Field, Modal, Skeleton, Stat } from './ui.jsx';
+import { AssignBusModal, ConfirmModal, EditBusModal } from './BusActions.jsx';
 import RouteTrack from './RouteTrack.jsx';
 import { Until } from './Clock.jsx';
+import { useToast } from '../context/ToastContext.jsx';
 import { api } from '../lib/api.js';
 import { useLive } from '../lib/useLive.js';
 import { reloadSim, useSim } from '../lib/sim.js';
@@ -75,39 +76,111 @@ function SimControl({ speed }) {
   );
 }
 
-function BusCard({ bus, canEdit, onEdit, onDetails, onDelete, detailsHref }) {
+function BusCard({ bus, canEdit, canAssign, onEdit, onDetails, onAssign, onDelete, detailsHref }) {
   const meta = STATE_META[bus.state] || STATE_META.AVAILABLE;
   const trip = bus.current_trip;
   const alarming = bus.state === 'ACCIDENT' || bus.state === 'BREAKDOWN';
+  const idle = bus.status === 'ACTIVE' && !trip && !bus.next_trip;
+  const nextDepMs = bus.next_trip ? new Date(bus.next_trip.departure_at).getTime() : null;
+  const onBreak = Boolean(!trip && bus.next_trip && nextDepMs && nextDepMs - Date.now() <= 2 * 3600000 && nextDepMs > Date.now());
   return (
     <article className={`card fleet-card fleet-${bus.state.toLowerCase()}`}>
-      {bus.image_url
-        ? <img className="fleet-img" src={bus.image_url} alt={`${bus.name} ${bus.code}`} loading="lazy" referrerPolicy="no-referrer" />
-        : <div className="fleet-img fleet-img-empty"><Bus size={28} aria-hidden="true" /></div>}
-      <div className="fleet-body stack-s">
-        <div className="row-between">
-          <code className="code">{bus.code}</code>
-          <Badge tone={meta.tone}>{alarming && <TriangleAlert size={12} aria-hidden="true" />}{meta.label}</Badge>
+      {bus.image_url ? (
+        <div className="fleet-media">
+          <img className="fleet-img" src={bus.image_url} alt={`${bus.name} ${bus.code}`} loading="lazy" referrerPolicy="no-referrer" />
+          <div className="fleet-media-overlay">
+            <code className="code">{bus.code}</code>
+            <Badge tone={onBreak && bus.state === 'AVAILABLE' ? 'warn' : meta.tone}>
+              {alarming && <TriangleAlert size={12} aria-hidden="true" />}
+              {onBreak && bus.state === 'AVAILABLE' ? 'On break' : meta.label}
+            </Badge>
+          </div>
         </div>
-        <strong>{bus.name}</strong>
-        <div className="muted small">{bus.reg_no} · {COACH_LABEL[bus.bus_type]}{bus.operator ? ` · ${bus.operator}` : ''}</div>
+      ) : (
+        <div className="fleet-banner">
+          <div className="row">
+            <span className="fleet-banner-icon" aria-hidden="true"><Bus size={18} /></span>
+            <code className="code">{bus.code}</code>
+          </div>
+          <Badge tone={onBreak && bus.state === 'AVAILABLE' ? 'warn' : meta.tone}>
+            {alarming && <TriangleAlert size={12} aria-hidden="true" />}
+            {onBreak && bus.state === 'AVAILABLE' ? 'On break' : meta.label}
+          </Badge>
+        </div>
+      )}
+
+      <div className="fleet-body stack-s">
+        <div className="stack-xs">
+          <div className="row-between fleet-title-row">
+            <strong className="fleet-name">{bus.name}</strong>
+            <Badge tone="info">{COACH_LABEL[bus.bus_type] || bus.bus_type}</Badge>
+          </div>
+          <div className="muted small">
+            {bus.reg_no}{bus.operator ? ` · ${bus.operator}` : ''}{bus.capacity ? ` · ${bus.capacity} seats` : ''}
+          </div>
+        </div>
+
         {trip ? (
           <div className="fleet-trip stack-s">
-            <div className="row small"><MapPin size={14} aria-hidden="true" /> {trip.origin} → {trip.destination}</div>
+            <div className="row-between small">
+              <span className="row"><MapPin size={14} aria-hidden="true" /> <strong>{trip.origin} → {trip.destination}</strong></span>
+              {bus.sim_delay_min > 0 && <Badge tone="warn">+{formatDuration(bus.sim_delay_min)} late</Badge>}
+            </div>
             <RouteTrack trip={trip} state={bus.state} conditionAt={bus.condition_updated_at} conditionNote={bus.condition_note} />
-            <div className="small"><Until at={trip.arrival_at} prefix="Arrives in" doneLabel="arriving" /> <span className="muted">· free again {formatDateTime(trip.arrival_at)}</span></div>
+            <div className="small">
+              {bus.sim_eta_at ? (
+                <>
+                  <Until at={bus.sim_eta_at} prefix="Est. arrives in" doneLabel="arriving" />{' '}
+                  <span className="muted">· {bus.sim_speed_kmh} km/h · was {formatTime(bus.sim_scheduled_arrival_at)}</span>
+                </>
+              ) : (
+                <>
+                  <Until at={trip.arrival_at} prefix="Arrives in" doneLabel="arriving" /> <span className="muted">· free {formatDateTime(trip.arrival_at)}</span>
+                </>
+              )}
+            </div>
           </div>
-        ) : <div className="small muted">{bus.next_trip ? 'Parked' : 'No trips scheduled'}</div>}
-        {bus.next_trip && (
-          <div className={`small stack-s${bus.next_trip.dep_delay_min > 0 ? ' fleet-note fleet-note-alert' : ''}`}>
-            <span className="muted">Next: {bus.next_trip.origin} → {bus.next_trip.destination}, {formatDateTime(bus.next_trip.departure_at)} · <Until at={bus.next_trip.departure_at} prefix="departs in" /></span>
+        ) : bus.next_trip ? (
+          <div className={`fleet-next small stack-xs${bus.next_trip.dep_delay_min > 0 ? ' fleet-note-alert' : onBreak ? ' fleet-on-break' : ''}`}>
+            <div className="row-between">
+              <strong className="fleet-next-route">{bus.next_trip.origin} → {bus.next_trip.destination}</strong>
+              <span className={onBreak ? 'strong' : 'muted'}>{onBreak ? 'Turnaround break' : 'Next trip'}</span>
+            </div>
+            <span className="muted">{formatDateTime(bus.next_trip.departure_at)} · <Until at={bus.next_trip.departure_at} prefix="departs in" /></span>
             {bus.next_trip.dep_delay_min > 0 && (
-              <strong>Delayed {formatDuration(bus.next_trip.dep_delay_min)} (scheduled {formatTime(bus.next_trip.scheduled_departure_at)}){bus.next_trip.waiting_for_bus ? ': bus not yet arrived from previous trip' : ''}</strong>
+              <strong className="delay-text">Delayed {formatDuration(bus.next_trip.dep_delay_min)} (was {formatTime(bus.next_trip.scheduled_departure_at)}){bus.next_trip.waiting_for_bus ? ': waiting for previous trip' : ''}</strong>
+            )}
+          </div>
+        ) : (
+          <div className="fleet-idle small">
+            <span className="muted">Parked · no trips scheduled</span>
+            {canAssign && idle && (
+              <Button size="small" variant="ghost" className="fleet-assign-link" onClick={() => onAssign(bus)}>
+                <CalendarPlus size={14} aria-hidden="true" /> Assign
+              </Button>
             )}
           </div>
         )}
-        {bus.condition !== 'NORMAL' && !trip && <div className="small fleet-note">{bus.condition_note || 'No details given'} <span className="muted">· updated {bus.condition_updated_at ? formatDateTime(bus.condition_updated_at) : ''}</span></div>}
-        {canEdit && <div className="row"><Link href={detailsHref(bus.id)} className="btn btn-secondary btn-small">Details</Link><Button size="small" variant="secondary" onClick={() => onEdit(bus)}>Update status</Button><Button size="small" variant="ghost" onClick={() => onDetails(bus)}>Edit</Button><Button size="small" variant="ghost" onClick={() => onDelete(bus)}>Delete</Button></div>}
+
+        {bus.condition !== 'NORMAL' && !trip && (
+          <div className="small fleet-note">{bus.condition_note || 'No details given'} <span className="muted">· updated {bus.condition_updated_at ? formatDateTime(bus.condition_updated_at) : ''}</span></div>
+        )}
+
+        {canEdit && (
+          <div className="fleet-actions">
+            <div className="fleet-actions-primary">
+              <Link href={detailsHref(bus.id)} className="btn btn-secondary btn-small">Details</Link>
+              <Button size="small" variant="secondary" onClick={() => onEdit(bus)}>Status</Button>
+              {canAssign && bus.status === 'ACTIVE' && !idle && (
+                <Button size="small" variant="secondary" onClick={() => onAssign(bus)}>Assign</Button>
+              )}
+            </div>
+            <div className="fleet-actions-secondary">
+              <Button size="small" variant="ghost" onClick={() => onDetails(bus)}>Edit</Button>
+              <Button size="small" variant="ghost" className="btn-danger-ghost" onClick={() => onDelete(bus)}>Delete</Button>
+            </div>
+          </div>
+        )}
       </div>
     </article>
   );
@@ -115,39 +188,112 @@ function BusCard({ bus, canEdit, onEdit, onDetails, onDelete, detailsHref }) {
 
 export default function FleetBoard({ endpoint, patchUrl, admin = false }) {
   const sim = useSim();
+  const toast = useToast();
   const state = useLive(endpoint, { interval: sim.speed > 1 ? 5000 : 60000 });
   const load = (quiet) => (quiet ? state.refresh() : state.reload());
   const [editing, setEditing] = useState(null);
   const [details, setDetails] = useState(null);
+  const [assigning, setAssigning] = useState(null);
   const [removing, setRemoving] = useState(null);
   const [filter, setFilter] = useState('ALL');
+  const [coachClass, setCoachClass] = useState('ALL');
   const [query, setQuery] = useState('');
 
-  if (state.loading) return <div className="grid-cards">{[0, 1, 2].map((i) => <div key={i} className="card card-pad"><Skeleton lines={5} /></div>)}</div>;
+  const buses = useMemo(() => state.data?.buses || [], [state.data]);
+  const classes = useMemo(() => [...new Set(buses.map((b) => b.bus_type).filter(Boolean))], [buses]);
+  const stats = useMemo(() => {
+    const counts = buses.reduce((m, b) => ({ ...m, [b.state]: (m[b.state] || 0) + 1 }), {});
+    const idleCount = buses.filter((b) => b.status === 'ACTIVE' && !b.current_trip && !b.next_trip).length;
+    const activeTrips = buses.filter((b) => Boolean(b.current_trip)).length;
+    const alerts = (counts.ACCIDENT || 0) + (counts.BREAKDOWN || 0) + (counts.IN_TRAFFIC || 0);
+    return { counts, idleCount, activeTrips, alerts };
+  }, [buses]);
+
+  if (state.loading) return <div className="grid-cards fleet-grid">{[0, 1, 2].map((i) => <div key={i} className="card card-pad"><Skeleton lines={5} /></div>)}</div>;
   if (state.error) return <ErrorState error={state.error} onRetry={() => load(false)} />;
-  const buses = state.data.buses;
   if (!buses.length) return <EmptyState icon={Bus} title="No buses yet">Add a bus to see it here.</EmptyState>;
-  const counts = buses.reduce((m, b) => ({ ...m, [b.state]: (m[b.state] || 0) + 1 }), {});
+
   const q = query.trim().toLowerCase();
-  const shown = buses.filter((b) => (filter === 'ALL' || b.state === filter) && (!q || `${b.reg_no} ${b.code} ${b.name} ${b.operator || ''}`.toLowerCase().includes(q)));
+  const shown = buses.filter((b) => {
+    const matchState = filter === 'ALL'
+      || (filter === 'IDLE' ? (b.status === 'ACTIVE' && !b.current_trip && !b.next_trip) : b.state === filter);
+    const matchClass = coachClass === 'ALL' || b.bus_type === coachClass;
+    const matchQuery = !q || `${b.reg_no} ${b.code} ${b.name} ${b.operator || ''}`.toLowerCase().includes(q);
+    return matchState && matchClass && matchQuery;
+  });
 
   return (
     <div className="stack">
       {admin && <SimControl speed={sim.speed} />}
-      <div className="toolbar toolbar-plain">
-        <label className="search-box"><Search size={16} aria-hidden="true" /><input type="search" className="table-search-input" placeholder="Search registration, code, name or operator" aria-label="Search buses" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
-        <span className="toolbar-count muted small">{shown.length} of {buses.length} buses</span>
+
+      <div className="kpi-row">
+        <Stat icon={Bus} tone="info" label="Total fleet" value={buses.length} hint={`${classes.length} coach class${classes.length === 1 ? '' : 'es'}`} />
+        <Stat icon={CheckCircle2} tone="ok" label="Available" value={stats.counts.AVAILABLE || 0} hint={`${stats.idleCount} with no trips`} />
+        <Stat icon={Navigation} tone="brand" label="On trip" value={stats.activeTrips} hint="Currently running" />
+        <Stat icon={TriangleAlert} tone={stats.alerts ? 'danger' : 'warn'} label="Traffic / alerts" value={stats.alerts} hint={stats.alerts ? 'Needs attention' : 'All clear'} />
       </div>
-      <div className="row" role="tablist" aria-label="Filter by status">
-        <button className="chip" aria-pressed={filter === 'ALL'} onClick={() => setFilter('ALL')}>All {buses.length}</button>
-        {Object.entries(STATE_META).filter(([k]) => counts[k]).map(([k, m]) => <button key={k} className="chip" aria-pressed={filter === k} onClick={() => setFilter(k)}>{m.label} {counts[k]}</button>)}
+
+      <div className="card card-pad stack-s fleet-controls">
+        <div className="toolbar toolbar-plain">
+          <label className="search-box">
+            <Search size={16} aria-hidden="true" />
+            <input type="search" className="table-search-input" placeholder="Search registration, code, name or operator" aria-label="Search buses" value={query} onChange={(e) => setQuery(e.target.value)} />
+          </label>
+          {classes.length > 1 && (
+            <select className="select toolbar-select" aria-label="Filter by coach class" value={coachClass} onChange={(e) => setCoachClass(e.target.value)}>
+              <option value="ALL">All classes</option>
+              {classes.map((c) => <option key={c} value={c}>{COACH_LABEL[c] || c}</option>)}
+            </select>
+          )}
+          <Button variant="secondary" size="small" onClick={() => { load(true); toast.info('Fleet status refreshed.'); }}>
+            <RefreshCw size={14} aria-hidden="true" /> Refresh
+          </Button>
+          <span className="toolbar-count muted small">{shown.length} of {buses.length} buses</span>
+        </div>
+
+        <div className="row-between fleet-filter-row">
+          <div className="preset-row" role="tablist" aria-label="Filter by status">
+            <button type="button" className="chip chip-sm" aria-pressed={filter === 'ALL'} onClick={() => setFilter('ALL')}>All {buses.length}</button>
+            {stats.idleCount > 0 && (
+              <button type="button" className="chip chip-sm" aria-pressed={filter === 'IDLE'} onClick={() => setFilter('IDLE')}>Idle (no trips) {stats.idleCount}</button>
+            )}
+            {Object.entries(STATE_META).filter(([k]) => stats.counts[k]).map(([k, m]) => (
+              <button type="button" key={k} className="chip chip-sm" aria-pressed={filter === k} onClick={() => setFilter(k)}>{m.label} {stats.counts[k]}</button>
+            ))}
+          </div>
+          <span className="muted small live-stamp">
+            <span className="live-dot" aria-hidden="true" />
+            Live · every {sim.speed > 1 ? `5s (${sim.speed}x sim)` : '1m'}
+            {state.updatedAt ? ` · ${state.updatedAt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}
+          </span>
+        </div>
       </div>
-      <p className="muted small live-stamp"><span className="live-dot" aria-hidden="true" /> Live view, refreshed every {sim.speed > 1 ? '5 seconds' : 'minute'}{sim.speed > 1 ? ` · simulation ${sim.speed}x: one real second is one minute of bus time` : ''}{state.updatedAt ? ` · last updated ${state.updatedAt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}. Trips start and finish by themselves on the simulation clock. Bus positions are estimated from the schedule and reported delays, not GPS. Accidents, breakdowns and traffic come from updates by the operator or an administrator.</p>
-      <div className="grid-cards fleet-grid">{shown.map((b) => <BusCard key={b.id} bus={b} canEdit onEdit={setEditing} onDetails={setDetails} onDelete={setRemoving} detailsHref={(id) => `${admin ? '/admin' : '/operator'}/buses/${id}`} />)}</div>
-      {details && <EditBusModal bus={details} patchUrl={patchUrl} onClose={() => setDetails(null)} onDone={() => { setDetails(null); load(true); }} />}
+
+      {!shown.length ? (
+        <EmptyState icon={Bus} title="No buses match your filters">Clear the search or status filter to see your fleet.</EmptyState>
+      ) : (
+        <div className="grid-cards fleet-grid">
+          {shown.map((b) => (
+            <BusCard
+              key={b.id}
+              bus={b}
+              canEdit
+              canAssign={!admin}
+              onEdit={setEditing}
+              onDetails={setDetails}
+              onAssign={(bus) => setAssigning({ ...bus, busType: bus.bus_type, regNo: bus.reg_no })}
+              onDelete={setRemoving}
+              detailsHref={(id) => `${admin ? '/admin' : '/operator'}/buses/${id}`}
+            />
+          ))}
+        </div>
+      )}
+
+      {details && <EditBusModal bus={details} patchUrl={patchUrl} onClose={() => setDetails(null)} onDone={() => { setDetails(null); toast.success('Bus details updated.'); load(true); }} />}
+      {assigning && <AssignBusModal bus={assigning} onClose={() => setAssigning(null)} onDone={(n) => { setAssigning(null); toast.success(`${n} trip${n === 1 ? '' : 's'} assigned to ${assigning.name}.`); load(true); }} />}
       {removing && <ConfirmModal title={`Delete ${removing.code}?`} message={`${removing.name} (${removing.reg_no}) and its unsold trips will be removed. This cannot be undone. A bus with bookings cannot be deleted: set it Off duty instead.`}
-        onClose={() => setRemoving(null)} onConfirm={async () => { await api(patchUrl(removing.id), { method: 'DELETE' }); setRemoving(null); load(true); }} />}
-      {editing && <UpdateModal bus={editing} patchUrl={patchUrl} admin={admin} onClose={() => setEditing(null)} onDone={() => { setEditing(null); load(true); }} />}
+        onClose={() => setRemoving(null)} onConfirm={async () => { await api(patchUrl(removing.id), { method: 'DELETE' }); setRemoving(null); toast.success(`${removing.name} deleted.`); load(true); }} />}
+      {editing && <UpdateModal bus={editing} patchUrl={patchUrl} admin={admin} onClose={() => setEditing(null)} onDone={() => { setEditing(null); toast.success('Bus status updated.'); load(true); }} />}
     </div>
   );
 }

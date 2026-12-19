@@ -147,3 +147,43 @@ test('road routing: OpenRouteService, then OSRM, then a straight line', async ()
   assert.equal(await roadBetween(['Dhaka', 'Nowhere Town'], { fetchImpl: async () => ({ ok: true, json: async () => [] }) }), null);
   delete process.env.OSRM_URL;
 });
+
+test('buses wait unconditionally for 10 simulated minutes at every intermediate stop', () => {
+  const dep = Date.UTC(2026, 10, 25, 3);
+  const run = createRun({
+    key: 'stop-dwell-test',
+    lengthKm: 120,
+    durationMin: 120,
+    departMs: dep,
+    jams: false,
+    stops: [{ km: 50, name: 'Tangail', dwellMin: 10 }],
+  });
+  const baseEta = remainingMs(run, 0, dep);
+  const noStopRun = createRun({ key: 'stop-dwell-test', lengthKm: 120, durationMin: 120, departMs: dep, jams: false });
+  const noStopEta = remainingMs(noStopRun, 0, dep);
+  assert.ok(Math.abs((baseEta - noStopEta) - 10 * 60000) < 1000, 'ETA includes full 10-min stop dwell');
+
+  // Drive in 30-second steps until the bus hits Tangail.
+  let t = 0;
+  let pos = advance(run, t);
+  while (!pos.stoppedAt && t < 120 * 60000) {
+    t += 30000;
+    pos = advance(run, t);
+  }
+  assert.equal(pos.stoppedAt, 'Tangail');
+  assert.equal(pos.km, 50);
+  assert.equal(pos.speedKmh, 0);
+
+  // Bus must remain parked at km = 50 with speed 0 throughout the 10-minute window.
+  const mid = advance(run, t + 5 * 60000);
+  assert.equal(mid.stoppedAt, 'Tangail');
+  assert.equal(mid.km, 50);
+  assert.equal(mid.speedKmh, 0);
+  assert.ok(mid.dwellLeftMin > 0 && mid.dwellLeftMin <= 6);
+
+  // After 10+ minutes, the bus resumes driving past Tangail.
+  const after = advance(run, t + 11 * 60000);
+  assert.equal(after.stoppedAt, null);
+  assert.ok(after.km > 50);
+  assert.ok(after.speedKmh > 0);
+});

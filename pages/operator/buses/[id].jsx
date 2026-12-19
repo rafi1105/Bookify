@@ -8,7 +8,7 @@ export default function OperatorBus() {
   return (
     <OperatorShell title="Bus details" subtitle="Details, current position and history of one bus.">
       <Head><title>Bus details · Operator · Bookify</title></Head>
-      {query.id && <BusDetail endpoint={`/api/operator/buses/${query.id}`} backHref="/operator/buses" backLabel="All buses" patchUrl={(id) => `/api/operator/buses/${id}`} />}
+      {query.id && <BusDetail endpoint={`/api/operator/buses/${query.id}`} backHref="/operator/buses" backLabel="All buses" patchUrl={(id) => `/api/operator/buses/${id}`} canAssign />}
     </OperatorShell>
   );
 }

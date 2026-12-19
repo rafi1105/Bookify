@@ -1,5 +1,6 @@
 import { Armchair, Banknote, CalendarClock, RotateCcw, TrendingUp } from 'lucide-react';
 import OperatorShell from '../../src/components/OperatorShell.jsx';
+import AdvisorPanel from '../../src/components/AdvisorPanel.jsx';
 import { Activity, Departures, FleetSummary, SetupChecklist } from '../../src/components/Dashboard.jsx';
 import { ErrorState, Skeleton, Stat } from '../../src/components/ui.jsx';
 import { useApi } from '../../src/lib/useApi.js';
@@ -34,6 +35,7 @@ export default function OperatorHome() {
             <Stat icon={RotateCcw} tone="warn" label="Refunded" value={formatBDT(r.refunded)} hint={`${formatBDT(r.refunds_pending)} pending`} />
             <Stat icon={TrendingUp} tone="brand" label="Net" value={formatBDT(r.net)} hint="Collected minus refunds" />
           </div>
+          <AdvisorPanel compact />
           <div className="dash-grid">
             <div className="stack">
               <Departures trips={o.upcoming} href="/operator/trips" />

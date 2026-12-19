@@ -1,14 +1,15 @@
 import TripStatus from '../../src/components/TripStatus.jsx';
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
-import { CalendarClock } from 'lucide-react';
+import { Armchair, Bus, CalendarClock, CheckCircle2, Clock, Plus, Repeat, XCircle } from 'lucide-react';
 import DataTable from '../../src/components/DataTable.jsx';
 import { ConfirmModal } from '../../src/components/BusActions.jsx';
 import OperatorShell from '../../src/components/OperatorShell.jsx';
-import { Alert, Button, EmptyState, ErrorState, Field, Modal, ModalSection, Skeleton } from '../../src/components/ui.jsx';
+import { Alert, Badge, Button, EmptyState, ErrorState, Field, Modal, ModalSection, Skeleton, Stat } from '../../src/components/ui.jsx';
 import { api } from '../../src/lib/api.js';
 import { COACH_LABEL, addDays, dhakaToday, formatBDT, formatDateTime, formatDuration } from '../../src/lib/format.js';
 import { useApi } from '../../src/lib/useApi.js';
+import { useToast } from '../../src/context/ToastContext.jsx';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -20,9 +21,11 @@ function Schedule({ onDone, onClose }) {
   const [busy, setBusy] = useState(false);
   const approved = (routes.data?.permissions || []).filter((p) => p.status === 'APPROVED');
   const perm = approved.find((p) => p.id === f.permissionId);
-  // Ask which buses already run a trip at the chosen first departure (Dhaka time is UTC+6, no daylight saving).
+  // Check which buses already have a conflicting trip across the chosen schedule range.
   const durationMin = perm?.approved_duration_min;
-  const window_ = durationMin && f.time && f.from ? `?at=${encodeURIComponent(`${f.from}T${f.time}:00+06:00`)}&minutes=${durationMin}` : '';
+  const window_ = durationMin && f.time && f.from
+    ? `?from=${encodeURIComponent(f.from)}&until=${encodeURIComponent(f.never ? '' : f.until)}&never=${f.never ? '1' : '0'}&time=${encodeURIComponent(f.time)}&days=${encodeURIComponent(f.days.join(','))}&minutes=${durationMin}`
+    : '';
   const buses = useApi(`/api/operator/buses${window_}`);
   const ready = !(routes.loading || (buses.loading && !buses.data)) && approved.length > 0;
   // Route picker: type to filter, options grouped by route so each class sits under its route.
@@ -38,6 +41,8 @@ function Schedule({ onDone, onClose }) {
     return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   }, [approved, routeQuery, f.permissionId]);
   const matching = (buses.data?.buses || []).filter((b) => b.status === 'ACTIVE' && (!perm || b.bus_type === perm.bus_type));
+  const freeBuses = matching.filter((b) => !b.assigned);
+  const bookedBuses = matching.filter((b) => b.assigned);
 
   async function save(e) {
     e.preventDefault(); setBusy(true); setError('');
@@ -61,13 +66,26 @@ function Schedule({ onDone, onClose }) {
                 <input type="search" className="input route-search" placeholder="Search city or class, e.g. dhaka ac" aria-label="Search routes and classes" value={routeQuery} onChange={(e) => setRouteQuery(e.target.value)} />
                 <select id="s-route" required className="select" value={f.permissionId} onChange={(e) => { const p = approved.find((x) => x.id === e.target.value); setF({ ...f, permissionId: e.target.value, busId: '', fare: p ? String(p.approved_fare) : '' }); }}>
                 <option value="">Select…</option>{routeGroups.map(([label, items]) => <optgroup key={label} label={label}>{items.map((p) => <option key={p.id} value={p.id}>{COACH_LABEL[p.bus_type]} · {formatDuration(p.approved_duration_min)} (max {formatBDT(p.approved_fare)})</option>)}</optgroup>)}</select></Field>
-              <Field label="Bus" id="s-bus" hint={perm && !matching.length ? `Add an available ${COACH_LABEL[perm.bus_type]} bus first.` : perm ? `A bus is free again ${formatDuration(perm.approved_duration_min)} after it departs.` : undefined}><select id="s-bus" required className="select" value={f.busId} onChange={(e) => setF({ ...f, busId: e.target.value })}>
-                <option value="">Select…</option>{matching.map((b) => <option key={b.id} value={b.id}>{b.assigned ? 'Assigned · ' : ''}{b.name} · {b.reg_no}</option>)}</select></Field>
+              <Field label="Bus" id="s-bus" hint={perm && !matching.length ? `Add an available ${COACH_LABEL[perm.bus_type]} bus first.` : perm ? `${freeBuses.length} free · ${bookedBuses.length} booked already in this schedule.` : undefined}>
+                <select id="s-bus" required className="select" value={f.busId} onChange={(e) => setF({ ...f, busId: e.target.value })}>
+                  <option value="">Select…</option>
+                  {freeBuses.length > 0 && (
+                    <optgroup label={`Available (${freeBuses.length})`}>
+                      {freeBuses.map((b) => <option key={b.id} value={b.id}>{b.name} · {b.reg_no}</option>)}
+                    </optgroup>
+                  )}
+                  {bookedBuses.length > 0 && (
+                    <optgroup label={`Booked already (${bookedBuses.length})`}>
+                      {bookedBuses.map((b) => <option key={b.id} value={b.id}>Booked already · {b.name} · {b.reg_no} ({b.assigned.route})</option>)}
+                    </optgroup>
+                  )}
+                </select>
+              </Field>
             </div>
-            {matching.some((b) => b.assigned) && (
-              <ul className="assigned-list" aria-label="Buses already assigned">
-                {matching.filter((b) => b.assigned).map((b) => (
-                  <li key={b.id} className="row small"><CalendarClock size={14} aria-hidden="true" /> <strong>{b.name}</strong> is assigned: {b.assigned.route} · {formatDateTime(b.assigned.departure_at)}</li>
+            {bookedBuses.length > 0 && (
+              <ul className="assigned-list" aria-label="Buses already booked">
+                {bookedBuses.map((b) => (
+                  <li key={b.id} className="row small"><CalendarClock size={14} aria-hidden="true" /> <strong>{b.name}</strong> is booked already: {b.assigned.route} · {formatDateTime(b.assigned.departure_at)}{b.assigned.conflicts > 1 ? ` (${b.assigned.conflicts} overlapping dates)` : ''}</li>
                 ))}
               </ul>
             )}
@@ -90,29 +108,74 @@ function Schedule({ onDone, onClose }) {
   );
 }
 
-function Repeating({ onChanged }) {
-  const { data, reload } = useApi('/api/operator/schedules');
+function Repeating({ data, loading, error, reload, onChanged, onPublish }) {
+  const toast = useToast();
   const [busy, setBusy] = useState('');
-  const [error, setError] = useState('');
   const list = data?.schedules || [];
-  if (!list.length) return null;
-  async function stop(id) {
-    setBusy(id); setError('');
-    try { await api(`/api/operator/schedules?id=${id}`, { method: 'DELETE' }); reload(); onChanged(); } catch (err) { setError(err.message); }
+  async function stop(s) {
+    setBusy(s.id);
+    try {
+      await api(`/api/operator/schedules?id=${s.id}`, { method: 'DELETE' });
+      toast.success(`Stopped repeating schedule for ${s.origin} → ${s.destination}.`);
+      reload();
+      onChanged();
+    } catch (err) {
+      toast.error(err.message);
+    }
     setBusy('');
   }
+  if (loading && !data) return <Skeleton lines={4} />;
+  if (error) return <ErrorState error={error} onRetry={reload} />;
+  if (!list.length) {
+    return (
+      <EmptyState icon={Repeat} title="No repeating schedules">
+        <span>Publish a schedule with &ldquo;Never (keep running)&rdquo; selected to keep departures rolling automatically.</span>
+        <Button size="small" onClick={onPublish}><Plus size={15} aria-hidden="true" /> Publish trips</Button>
+      </EmptyState>
+    );
+  }
   return (
-    <section className="stack-s" aria-label="Repeating schedules">
-      <h2 className="h3">Repeating schedules</h2>
-      {error && <Alert kind="error">{error}</Alert>}
-      <ul className="assigned-list">
-        {list.map((s) => (
-          <li key={s.id} className="row small">
-            <CalendarClock size={14} aria-hidden="true" /> <strong>{s.origin} → {s.destination}</strong> · {s.time} · {s.days.map((d) => DAYS[d]).join(', ')} · {s.bus} ({s.regNo}) · never ends
-            <Button variant="ghost" size="small" disabled={busy === s.id} onClick={() => stop(s.id)}>Stop repeating</Button>
-          </li>
-        ))}
-      </ul>
+    <section className="card card-pad stack-s repeating-panel" aria-label="Repeating schedules">
+      <div className="row-between">
+        <div className="row">
+          <Repeat size={17} className="repeat-head-icon" aria-hidden="true" />
+          <h2 className="h3">Repeating schedules</h2>
+          <Badge tone="brand">{list.length} active</Badge>
+        </div>
+        <span className="muted small">Rolling departures keep publishing until you stop them.</span>
+      </div>
+      <div className="repeat-grid">
+        {list.map((s) => {
+          const allDays = s.days.length === 7;
+          return (
+            <article key={s.id} className="repeat-card">
+              <div className="row-between">
+                <strong className="repeat-route">{s.origin} → {s.destination}</strong>
+                <Badge tone="ok">Never ends</Badge>
+              </div>
+              <div className="repeat-meta small muted">
+                <span className="repeat-meta-item"><Clock size={13} aria-hidden="true" /> {s.time}</span>
+                <span className="repeat-meta-item"><Bus size={13} aria-hidden="true" /> {s.bus}</span>
+                <code className="code">{s.regNo}</code>
+              </div>
+              <div className="repeat-card-foot">
+                <div className="repeat-days" aria-label="Running days">
+                  {allDays ? (
+                    <span className="repeat-day-pill is-on">Every day</span>
+                  ) : (
+                    DAYS.map((d, i) => (
+                      <span key={d} className={`repeat-day-pill ${s.days.includes(i) ? 'is-on' : ''}`}>{d.slice(0, 2)}</span>
+                    ))
+                  )}
+                </div>
+                <Button variant="ghost" size="small" className="btn-danger-ghost" disabled={busy === s.id} onClick={() => stop(s)}>
+                  {busy === s.id ? 'Stopping…' : 'Stop repeating'}
+                </Button>
+              </div>
+            </article>
+          );
+        })}
+      </div>
     </section>
   );
 }
@@ -165,44 +228,85 @@ function CancelTrip({ trip, onDone, onClose }) {
 }
 
 export default function OperatorTrips() {
+  const toast = useToast();
   const [scope, setScope] = useState('upcoming');
-  const { loading, error, data, reload } = useApi(`/api/operator/trips?scope=${scope}`);
+  const { loading, error, data, reload } = useApi(`/api/operator/trips?scope=${scope === 'past' ? 'past' : 'upcoming'}`);
+  const schedules = useApi('/api/operator/schedules');
   const [modal, setModal] = useState(null);
-  const [notice, setNotice] = useState('');
-  const [repeatKey, setRepeatKey] = useState(0);
+  const repeatingCount = schedules.data?.schedules?.length || 0;
+  const summary = useMemo(() => {
+    const list = data?.trips || [];
+    const total = list.length;
+    const active = list.filter((t) => ['SCHEDULED', 'BOARDING', 'EN_ROUTE'].includes(t.status)).length;
+    const completed = list.filter((t) => t.status === 'COMPLETED').length;
+    const disrupted = list.filter((t) => ['DELAYED', 'CANCELLED'].includes(t.status)).length;
+    const sold = list.reduce((n, t) => n + (t.status === 'CANCELLED' ? 0 : Number(t.sold || 0)), 0);
+    const capacity = list.reduce((n, t) => n + (t.status === 'CANCELLED' ? 0 : Number(t.capacity || 0)), 0);
+    return { total, active, completed, disrupted, sold, capacity };
+  }, [data]);
   const columns = (sc) => [
-    { key: 'dep', label: 'Departure', sort: (t) => t.departureAt, className: 'nowrap', render: (t) => formatDateTime(t.departureAt) },
+    { key: 'dep', label: 'Departure', sort: (t) => t.departureAt, className: 'nowrap', render: (t) => <span className="trip-dep">{formatDateTime(t.departureAt)}</span> },
     { key: 'route', label: 'Route', sort: (t) => `${t.origin} ${t.destination}`, render: (t) => <strong>{t.origin} → {t.destination}</strong> },
-    { key: 'bus', label: 'Bus', sort: (t) => t.regNo, render: (t) => <>{t.bus}<div className="muted small">{t.regNo}</div></> },
-    { key: 'sold', label: 'Sold', sort: (t) => t.sold, render: (t) => <>{t.sold}/{t.capacity}</> },
-    { key: 'fare', label: 'Fare', sort: (t) => t.fare, render: (t) => formatBDT(t.fare) },
+    { key: 'bus', label: 'Bus', sort: (t) => t.regNo, render: (t) => <div className="trip-bus-cell"><strong>{t.bus}</strong><span className="muted small">{t.regNo}</span></div> },
+    { key: 'sold', label: 'Sold', sort: (t) => t.sold, className: 'nowrap', render: (t) => (
+      <div className="sold-cell">
+        <span className="small"><strong>{t.sold}</strong>/{t.capacity}</span>
+        <progress className="sold-bar" max={Math.max(1, t.capacity)} value={t.sold} aria-label={`${t.sold} of ${t.capacity} seats sold`} />
+      </div>
+    ) },
+    { key: 'fare', label: 'Fare', sort: (t) => t.fare, className: 'nowrap', render: (t) => <strong>{formatBDT(t.fare)}</strong> },
     { key: 'status', label: 'Status', sort: (t) => t.status, render: (t) => <TripStatus trip={t} /> },
     { key: 'actions', label: '', align: 'right', className: 'nowrap', render: (t) => (
-      <>
+      <div className="row-actions">
         <Button variant="ghost" size="small" onClick={() => setModal({ kind: 'manifest', trip: t })}>Manifest</Button>
         {sc === 'upcoming' && ['SCHEDULED', 'DELAYED'].includes(t.status) && <Button variant="ghost" size="small" onClick={() => setModal({ kind: 'fare', trip: t })}>Fare</Button>}
-        {sc === 'upcoming' && ['SCHEDULED', 'DELAYED'].includes(t.status) && <Button variant="ghost" size="small" onClick={() => setModal({ kind: 'cancel', trip: t })}>Cancel</Button>}
-        {t.sold === 0 && <Button variant="ghost" size="small" onClick={() => setModal({ kind: 'delete', trip: t })}>Delete</Button>}
-      </>
+        {sc === 'upcoming' && ['SCHEDULED', 'DELAYED'].includes(t.status) && <Button variant="ghost" size="small" className="btn-danger-ghost" onClick={() => setModal({ kind: 'cancel', trip: t })}>Cancel</Button>}
+        {t.sold === 0 && <Button variant="ghost" size="small" className="btn-danger-ghost" onClick={() => setModal({ kind: 'delete', trip: t })}>Delete</Button>}
+      </div>
     ) },
   ];
   const filters = [{ key: 'status', label: 'Status', options: [['SCHEDULED', 'Scheduled'], ['DELAYED', 'Delayed'], ['EN_ROUTE', 'En route'], ['COMPLETED', 'Completed'], ['CANCELLED', 'Cancelled']], match: (t, v) => t.status === v }];
   return (
-    <OperatorShell title="Trips" subtitle="Published departures, passenger manifests and cancellations." actions={<Button onClick={() => setModal({ kind: 'schedule' })}>Publish trips</Button>}>
-      {notice && <Alert kind="ok">{notice}</Alert>}
-      <div className="tabs" role="tablist">{['upcoming', 'past'].map((s) => <button key={s} role="tab" className="tab" aria-selected={scope === s} onClick={() => setScope(s)}>{s === 'upcoming' ? 'Upcoming' : 'Past'}</button>)}</div>
-      <Repeating key={`rep-${repeatKey}`} onChanged={reload} />
-      {loading ? <Skeleton lines={6} /> : error ? <ErrorState error={error} onRetry={reload} /> : (
-        <DataTable rows={data.trips} columns={columns(scope)} filters={filters} dateField={(t) => t.departureAt} initialSort={{ key: 'dep', dir: scope === 'past' ? 'desc' : 'asc' }} key={scope}
-          searchPlaceholder="Search route, bus or registration" searchText={(t) => `${t.origin} ${t.destination} ${t.bus} ${t.regNo}`}
-          empty={<EmptyState icon={CalendarClock} title={`No ${scope} trips`}>{scope === 'upcoming' ? 'Publish trips to put your buses on sale.' : 'Completed trips appear here.'}</EmptyState>} />
+    <OperatorShell title="Trips" subtitle="Published departures, passenger manifests and cancellations." actions={<Button onClick={() => setModal({ kind: 'schedule' })}><Plus size={16} aria-hidden="true" /> Publish trips</Button>}>
+      <div className="tabs" role="tablist">
+        <button role="tab" className="tab" aria-selected={scope === 'upcoming'} onClick={() => setScope('upcoming')}>Upcoming</button>
+        <button role="tab" className="tab" aria-selected={scope === 'past'} onClick={() => setScope('past')}>Past</button>
+        <button role="tab" className="tab" aria-selected={scope === 'repeating'} onClick={() => setScope('repeating')}>
+          Repeating schedules{repeatingCount ? ` (${repeatingCount})` : ''}
+        </button>
+      </div>
+      {scope === 'repeating' ? (
+        <Repeating
+          data={schedules.data}
+          loading={schedules.loading}
+          error={schedules.error}
+          reload={schedules.reload}
+          onChanged={reload}
+          onPublish={() => setModal({ kind: 'schedule' })}
+        />
+      ) : (
+        <>
+          {!loading && !error && data?.trips?.length > 0 && (
+            <div className="kpi-row">
+              <Stat icon={CalendarClock} tone="info" label={scope === 'upcoming' ? 'Upcoming trips' : 'Past trips'} value={summary.total} />
+              <Stat icon={CheckCircle2} tone="ok" label={scope === 'upcoming' ? 'Active / scheduled' : 'Completed'} value={scope === 'upcoming' ? summary.active : summary.completed} />
+              <Stat icon={Armchair} tone="brand" label="Seats sold" value={summary.sold} hint={summary.capacity ? `of ${summary.capacity} capacity` : undefined} />
+              <Stat icon={XCircle} tone={summary.disrupted ? 'danger' : 'warn'} label="Delayed / cancelled" value={summary.disrupted} />
+            </div>
+          )}
+          {loading ? <Skeleton lines={6} /> : error ? <ErrorState error={error} onRetry={reload} /> : (
+            <DataTable rows={data.trips} columns={columns(scope)} filters={filters} dateField={(t) => t.departureAt} initialSort={{ key: 'dep', dir: scope === 'past' ? 'desc' : 'asc' }} key={scope}
+              searchPlaceholder="Search route, bus or registration" searchText={(t) => `${t.origin} ${t.destination} ${t.bus} ${t.regNo}`}
+              empty={<EmptyState icon={CalendarClock} title={`No ${scope} trips`}>{scope === 'upcoming' ? 'Publish trips to put your buses on sale.' : 'Completed trips appear here.'}</EmptyState>} />
+          )}
+        </>
       )}
-      {modal?.kind === 'schedule' && <Schedule onClose={() => setModal(null)} onDone={(n) => { setModal(null); setNotice(`${n} trip${n === 1 ? '' : 's'} published.`); setRepeatKey((k) => k + 1); reload(); }} />}
-      {modal?.kind === 'fare' && <EditFare trip={modal.trip} url={`/api/operator/trips/${modal.trip.id}`} onClose={() => setModal(null)} onDone={() => { setModal(null); setNotice('Fare updated.'); reload(); }} />}
+      {modal?.kind === 'schedule' && <Schedule onClose={() => setModal(null)} onDone={(n) => { setModal(null); toast.success(`${n} trip${n === 1 ? '' : 's'} published.`); schedules.reload(); reload(); }} />}
+      {modal?.kind === 'fare' && <EditFare trip={modal.trip} url={`/api/operator/trips/${modal.trip.id}`} onClose={() => setModal(null)} onDone={() => { setModal(null); toast.success('Fare updated.'); reload(); }} />}
       {modal?.kind === 'delete' && <ConfirmModal title="Delete this trip?" message={`${modal.trip.origin} → ${modal.trip.destination}, ${formatDateTime(modal.trip.departureAt)} has no bookings and will be removed. This cannot be undone.`}
-        onClose={() => setModal(null)} onConfirm={async () => { await api(`/api/operator/trips/${modal.trip.id}`, { method: 'DELETE' }); setModal(null); setNotice('Trip deleted.'); reload(); }} />}
+        onClose={() => setModal(null)} onConfirm={async () => { await api(`/api/operator/trips/${modal.trip.id}`, { method: 'DELETE' }); setModal(null); toast.success('Trip deleted.'); reload(); }} />}
       {modal?.kind === 'manifest' && <Manifest trip={modal.trip} onClose={() => setModal(null)} />}
-      {modal?.kind === 'cancel' && <CancelTrip trip={modal.trip} onClose={() => setModal(null)} onDone={() => { setModal(null); setNotice('Trip cancelled. Passenger refunds have been queued.'); reload(); }} />}
+      {modal?.kind === 'cancel' && <CancelTrip trip={modal.trip} onClose={() => setModal(null)} onDone={() => { setModal(null); toast.success('Trip cancelled. Passenger refunds have been queued.'); reload(); }} />}
     </OperatorShell>
   );
 }
