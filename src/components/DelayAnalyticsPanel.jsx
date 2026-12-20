@@ -1,16 +1,36 @@
 import { useMemo, useState } from 'react';
 import { Activity, AlertTriangle, Clock, Route, Sparkles, TrendingUp } from 'lucide-react';
 import { Badge, ErrorState, Skeleton } from './ui.jsx';
+import { api } from '../lib/api.js';
 import { useApi } from '../lib/useApi.js';
+import { useToast } from '../context/ToastContext.jsx';
 import { formatDuration } from '../lib/format.js';
 
 const RISK_TONE = { HIGH: 'danger', MODERATE: 'warn', LOW: 'ok' };
 
 export default function DelayAnalyticsPanel({ endpoint, admin = false }) {
+  const toast = useToast();
   const { loading, error, data, reload } = useApi(endpoint);
   const [tab, setTab] = useState('routes');
   const [q, setQ] = useState('');
   const [riskFilter, setRiskFilter] = useState('ALL');
+  const [busyRoute, setBusyRoute] = useState('');
+
+  async function applyRecommendedDuration(r) {
+    setBusyRoute(r.key);
+    try {
+      const res = await api(endpoint, {
+        method: 'PATCH',
+        body: { origin: r.origin, destination: r.destination, durationMin: r.recommendedDurationMin },
+      });
+      toast.success(`Updated ${res.corridor} approved duration to ${formatDuration(res.durationMin)} (${res.updatedCount} route rule${res.updatedCount === 1 ? '' : 's'}).`);
+      reload();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setBusyRoute('');
+    }
+  }
 
   const routes = useMemo(() => {
     const list = data?.routeInsights || [];
@@ -159,6 +179,16 @@ export default function DelayAnalyticsPanel({ endpoint, admin = false }) {
                     {r.extraNeededMin > 0
                       ? <div className="small saving-text">Add +{r.extraNeededMin}m buffer</div>
                       : <div className="small muted">Schedule looks accurate</div>}
+                    {admin && r.extraNeededMin > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-small"
+                        disabled={busyRoute === r.key}
+                        onClick={() => applyRecommendedDuration(r)}
+                      >
+                        {busyRoute === r.key ? 'Saving…' : 'Apply 2-way'}
+                      </button>
+                    )}
                   </td>
                 </tr>
               )) : (

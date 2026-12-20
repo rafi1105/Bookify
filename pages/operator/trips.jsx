@@ -7,7 +7,8 @@ import { ConfirmModal } from '../../src/components/BusActions.jsx';
 import OperatorShell from '../../src/components/OperatorShell.jsx';
 import { Alert, Badge, Button, EmptyState, ErrorState, Field, Modal, ModalSection, Skeleton, Stat } from '../../src/components/ui.jsx';
 import { api } from '../../src/lib/api.js';
-import { COACH_LABEL, addDays, dhakaToday, formatBDT, formatDateTime, formatDuration } from '../../src/lib/format.js';
+import { COACH_LABEL, addDays, dhakaDateFromMs, dhakaToday, formatBDT, formatDateTime, formatDuration } from '../../src/lib/format.js';
+import { simNowMs, useSim } from '../../src/lib/sim.js';
 import { useApi } from '../../src/lib/useApi.js';
 import { useToast } from '../../src/context/ToastContext.jsx';
 
@@ -19,8 +20,10 @@ function corridorKey(a, b, busType = '') {
 }
 
 function Schedule({ onDone, onClose, upcomingTrips = [], repeatingSchedules = [] }) {
+  const { ready: simReady } = useSim();
+  const simToday = simReady ? dhakaDateFromMs(simNowMs()) : dhakaToday();
   const routes = useApi('/api/operator/routes');
-  const [f, setF] = useState({ permissionId: '', busId: '', time: '08:00', days: [0, 1, 2, 3, 4, 5, 6], from: dhakaToday(), until: addDays(dhakaToday(), 6), never: false, fare: '' });
+  const [f, setF] = useState({ permissionId: '', busId: '', time: '08:00', days: [0, 1, 2, 3, 4, 5, 6], from: simToday, until: addDays(simToday, 6), never: false, fare: '' });
   const [routeQuery, setRouteQuery] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);

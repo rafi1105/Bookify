@@ -4,7 +4,8 @@ import { Alert, Badge, Field, Modal, ModalSection, Skeleton } from './ui.jsx';
 import { api } from '../lib/api.js';
 import { useApi } from '../lib/useApi.js';
 import { AMENITY_OPTIONS, DEFAULT_DAILY_RATE } from '../lib/charter.js';
-import { COACH_LABEL, addDays, dhakaToday, formatBDT, formatDuration } from '../lib/format.js';
+import { COACH_LABEL, addDays, dhakaDateFromMs, dhakaToday, formatBDT, formatDuration } from '../lib/format.js';
+import { simNowMs, useSim } from '../lib/sim.js';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const TIME_PRESETS = ['06:00', '08:00', '14:00', '22:00', '23:30'];
@@ -139,13 +140,15 @@ export function EditBusModal({ bus, patchUrl, onDone, onClose }) {
 
 // Quick-assign a specific bus to an approved route schedule directly from its Bus Details page.
 export function AssignBusModal({ bus, onDone, onClose }) {
+  const { ready: simReady } = useSim();
+  const simToday = simReady ? dhakaDateFromMs(simNowMs()) : dhakaToday();
   const routes = useApi('/api/operator/routes');
   const [f, setF] = useState({
     permissionId: '',
     time: '08:00',
     days: [0, 1, 2, 3, 4, 5, 6],
-    from: dhakaToday(1),
-    until: addDays(dhakaToday(1), 6),
+    from: simToday,
+    until: addDays(simToday, 6),
     never: false,
     fare: '',
     roundTrip: true,

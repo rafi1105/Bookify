@@ -4,15 +4,16 @@ import { simNowMs, useSim } from './sim.js';
 // Simulated current time in ms, ticking every real second. null until the settings are loaded, so
 // server and client markup match. `speed` is the simulation speed (1 = real time).
 export function useNow(intervalMs = 1000) {
-  const { ready, speed } = useSim();
+  const { ready, speed, paused } = useSim();
   const [now, setNow] = useState(null);
   useEffect(() => {
     if (!ready) return undefined;
     setNow(simNowMs());
+    if (paused || speed === 0) return undefined;
     const t = setInterval(() => setNow(simNowMs()), intervalMs);
     return () => clearInterval(t);
-  }, [ready, intervalMs]);
-  return { now, speed };
+  }, [ready, speed, paused, intervalMs]);
+  return { now, speed, paused };
 }
 
 export function formatRemaining(ms) {
