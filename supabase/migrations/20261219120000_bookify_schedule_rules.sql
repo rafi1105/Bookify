@@ -127,12 +127,23 @@ create or replace function public.bk_extend_open_schedules() returns int
 language plpgsql security definer set search_path = '' as $$
 declare
   r record;
-  today date := (now() at time zone 'Asia/Dhaka')::date;
+  v_real_now timestamptz := now();
+  v_sim_now timestamptz := now();
+  v_clock record;
+  today date;
   total int := 0;
 begin
+  select speed, real_anchor, sim_anchor into v_clock from public.sim_clock limit 1;
+  if found and v_clock.speed > 1 and v_clock.real_anchor is not null and v_clock.sim_anchor is not null then
+    v_sim_now := v_clock.sim_anchor + (v_real_now - v_clock.real_anchor) * v_clock.speed;
+  end if;
+  today := greatest(
+    (v_real_now at time zone 'Asia/Dhaka')::date,
+    (v_sim_now at time zone 'Asia/Dhaka')::date
+  );
   for r in select id, generated_through from public.trip_schedules
-           where active and valid_until is null and generated_through is not null and generated_through < today + 60 loop
-    total := total + public.bk_materialize_schedule(r.id, greatest(r.generated_through + 1, today), today + 60, false);
+           where active and valid_until is null and (generated_through is null or generated_through < today + 60) loop
+    total := total + public.bk_materialize_schedule(r.id, greatest(coalesce(r.generated_through + 1, today), today), today + 60, false);
     update public.trip_schedules set generated_through = today + 60 where id = r.id;
   end loop;
   return total;
