@@ -24,9 +24,13 @@ export function formatDuration(minutes) {
 }
 
 // Today in Dhaka as YYYY-MM-DD
-export function dhakaToday(offsetDays = 0) {
-  const d = new Date(Date.now() + offsetDays * 86400000);
+export function dhakaDateFromMs(ms, offsetDays = 0) {
+  const d = new Date(ms + offsetDays * 86400000);
   return d.toLocaleDateString('en-CA', { timeZone: TZ });
+}
+
+export function dhakaToday(offsetDays = 0) {
+  return dhakaDateFromMs(Date.now(), offsetDays);
 }
 
 export const COACH_LABEL = {

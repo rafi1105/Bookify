@@ -9,7 +9,8 @@ import MapStopFinder from '../src/components/map/MapStopFinder.jsx';
 import { Badge, EmptyState, ErrorState, Skeleton } from '../src/components/ui.jsx';
 import { useApi } from '../src/lib/useApi.js';
 import { compareRecommended } from '../src/lib/fare.js';
-import { COACH_LABEL, addDays, dhakaHour, dhakaToday, formatBDT, formatDate, formatDuration, formatTime } from '../src/lib/format.js';
+import { COACH_LABEL, addDays, dhakaDateFromMs, dhakaHour, dhakaToday, formatBDT, formatDate, formatDuration, formatTime } from '../src/lib/format.js';
+import { simNowMs, useSim } from '../src/lib/sim.js';
 
 const WINDOWS = [
   { id: 'night', label: 'Before 6 AM', test: (h) => h < 6 },
@@ -25,7 +26,8 @@ function toggle(set, value) {
 }
 
 function DateStrip({ from, to, date }) {
-  const today = dhakaToday();
+  const { ready: simReady } = useSim();
+  const today = simReady ? dhakaDateFromMs(simNowMs()) : dhakaToday();
   const start = addDays(date, -3) < today ? today : addDays(date, -3);
   const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
   return (

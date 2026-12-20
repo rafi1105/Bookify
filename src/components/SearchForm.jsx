@@ -3,17 +3,26 @@ import { useEffect, useState } from 'react';
 import { ArrowLeftRight, CalendarDays, MapPin, Search } from 'lucide-react';
 import { Button } from './ui.jsx';
 import { api } from '../lib/api.js';
-import { dhakaToday } from '../lib/format.js';
+import { addDays, dhakaDateFromMs, dhakaToday } from '../lib/format.js';
+import { simNowMs, useSim } from '../lib/sim.js';
 
 export default function SearchForm({ initial = {}, compact = false }) {
   const router = useRouter();
+  const { ready: simReady } = useSim();
+  const simToday = simReady ? dhakaDateFromMs(simNowMs()) : dhakaToday();
   const [cities, setCities] = useState([]);
-  const [form, setForm] = useState({ from: initial.from || '', to: initial.to || '', date: initial.date || dhakaToday() });
+  const [form, setForm] = useState({ from: initial.from || '', to: initial.to || '', date: initial.date || simToday });
   const [error, setError] = useState('');
   const min = dhakaToday();
-  const max = dhakaToday(90);
+  const max = addDays(simToday, 90);
 
-  useEffect(() => { setForm((f) => ({ from: initial.from || f.from, to: initial.to || f.to, date: initial.date || f.date })); }, [initial.from, initial.to, initial.date]);
+  useEffect(() => {
+    setForm((f) => ({
+      from: initial.from || f.from,
+      to: initial.to || f.to,
+      date: initial.date || (simReady ? dhakaDateFromMs(simNowMs()) : f.date),
+    }));
+  }, [initial.from, initial.to, initial.date, simReady]);
   useEffect(() => { api('/api/cities', { auth: false }).then((r) => setCities(r.cities)).catch(() => {}); }, []);
 
   function submit(event) {
