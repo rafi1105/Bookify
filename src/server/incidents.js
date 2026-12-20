@@ -105,11 +105,27 @@ export async function enrichFleetWithTraffic(fleet) {
 export async function loadIncidents(vendorId = null) {
   await syncTripStatus();
 
-  const [fleet, sim] = await Promise.all([
+  const [rawFleet, sim] = await Promise.all([
     db().rpc('bk_fleet_status', { p_vendor: vendorId }).then(unwrap),
     db().from('sim_clock').select('speed, real_anchor, sim_anchor').maybeSingle().then(unwrap).catch(() => null),
   ]);
   const simNow = simNowFromClock(sim);
+
+  // Enrich every fleet row with its real vendor_id/operator_id from public.buses so
+  // cross-company buses can NEVER leak into swap suggestions (even in the Admin view).
+  const allIds = (rawFleet || []).map((b) => b.id).filter(Boolean);
+  const busOwners = allIds.length
+    ? unwrap(await db().from('buses').select('id, vendor_id, operator_id').in('id', allIds))
+    : [];
+  const ownerMap = new Map(busOwners.map((x) => [x.id, x]));
+  const fleet = (rawFleet || []).map((b) => {
+    const o = ownerMap.get(b.id);
+    return {
+      ...b,
+      vendor_id: b.vendor_id || o?.vendor_id || null,
+      operator_id: b.operator_id || o?.operator_id || null,
+    };
+  });
 
   // Detect live traffic delays on running buses so Alerts match the Live Map 100%.
   const liveDelayByBus = new Map();
@@ -189,7 +205,11 @@ export async function loadIncidents(vendorId = null) {
       const aStart = new Date(affectedTrip.departure_at).getTime() + Number(affectedTrip.dep_delay_min || 0) * 60000;
       const aEnd = new Date(affectedTrip.arrival_at || (aStart + 6 * 3600000)).getTime() + (Number(affectedTrip.dep_delay_min || 0) + Number(affectedTrip.traffic_delay_min || 0)) * 60000;
       const candidates = poolBuses
-        .filter((cand) => cand.id !== b.id && cand.vendor_id === b.vendor_id && cand.bus_type === b.bus_type)
+        .filter((cand) =>
+          cand.id !== b.id
+          && Boolean(b.vendor_id)
+          && cand.vendor_id === b.vendor_id
+          && cand.bus_type === b.bus_type)
         .map((cand) => {
           const busy = tripsByBus.get(cand.id) || [];
           const hasDirectOverlap = busy.some((w) => overlaps(w.start, w.end, aStart, aEnd));
@@ -226,7 +246,12 @@ export async function loadIncidents(vendorId = null) {
       dispatchRecommendation = plan.recommendation;
     } else {
       replacements = poolBuses
-        .filter((cand) => cand.id !== b.id && cand.vendor_id === b.vendor_id && cand.bus_type === b.bus_type && !cand.current_trip)
+        .filter((cand) =>
+          cand.id !== b.id
+          && Boolean(b.vendor_id)
+          && cand.vendor_id === b.vendor_id
+          && cand.bus_type === b.bus_type
+          && !cand.current_trip)
         .slice(0, 6)
         .map((cand) => ({
           id: cand.id,
