@@ -143,8 +143,8 @@
 .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 800; font-size: 20px; color: var(--ink); letter-spacing: -0.02em; }
 .brand:hover { text-decoration: none; }
 .brand-mark { width: 32px; height: 32px; border-radius: 9px; background: var(--brand); color: var(--brand-ink); display: grid; place-items: center; }
-.nav { display: flex; gap: 2px; flex: 1; min-width: 0; }
-.nav a { white-space: nowrap; padding: 8px 12px; border-radius: var(--radius); color: var(--ink-2); font-weight: 600; font-size: 14px; }
+.nav { display: flex; gap: 2px; flex: 1; min-width: 0; overflow: hidden; }
+.nav a { white-space: nowrap; padding: 7px 10px; border-radius: var(--radius); color: var(--ink-2); font-weight: 600; font-size: 13.5px; }
 .nav a:hover { background: var(--surface-3); text-decoration: none; }
 .nav a[aria-current="page"] { color: var(--brand); background: var(--brand-soft); }
 .header-actions { flex: none; display: flex; align-items: center; gap: var(--s-2); margin-left: auto; }
@@ -161,7 +161,7 @@
 .footer-grid a { color: var(--ink-2); font-size: 14px; }
 .footer-base { margin-top: var(--s-6); padding-top: var(--s-4); border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-3); }
 
-@media (max-width: 1240px) { .header-actions .clock { display: none; } }
+@media (max-width: 1340px) { .header-actions .clock-date { display: none; } }
 @media (max-width: 980px) {
   .menu-toggle { display: inline-flex; }
   .nav { display: none; position: absolute; top: var(--header-h); left: 0; right: 0; background: var(--surface); flex-direction: column; padding: var(--s-3) var(--s-4); border-bottom: 1px solid var(--line); box-shadow: var(--shadow-2); }
@@ -185,7 +185,7 @@
 .input-action:focus-visible { outline: 2px solid var(--brand, currentColor); outline-offset: -2px; }
 
 /* Live clock and countdowns */
-.clock { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: var(--surface-3); color: var(--ink-2); font-size: 13px; white-space: nowrap; min-width: 150px; min-height: 32px; }
+.clock { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 999px; background: var(--surface-3); color: var(--ink-2); font-size: 12.5px; white-space: nowrap; min-height: 32px; }
 .clock-time { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--ink); }
 .clock-date { color: var(--ink-3); }
 .until { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; font-weight: 600; }

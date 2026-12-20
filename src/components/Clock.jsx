@@ -31,19 +31,31 @@ export function DhakaClock() {
   if (now === null) return <span className="clock clock-empty" aria-hidden="true" />;
   const d = new Date(now);
   const paused = sim.paused || speed === 0;
-  const time = d.toLocaleTimeString('en-GB', {
+  const time = d.toLocaleTimeString('en-US', {
     timeZone: TZ,
-    hour: '2-digit',
+    hour: 'numeric',
     minute: '2-digit',
-    ...(speed >= 60 ? {} : { second: '2-digit' }),
-    hour12: false,
+    hour12: true,
   });
-  const date = d.toLocaleDateString('en-GB', {
+  const shortDate = d.toLocaleDateString('en-GB', {
+    timeZone: TZ,
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+  const fullDate = d.toLocaleDateString('en-GB', {
     timeZone: TZ,
     weekday: 'short',
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+  });
+  const fullTime = d.toLocaleTimeString('en-US', {
+    timeZone: TZ,
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
   });
 
   async function apply(fn) {
@@ -58,18 +70,18 @@ export function DhakaClock() {
         className={`clock clock-btn${paused ? ' is-paused' : ''}`}
         aria-expanded={open}
         aria-label="Simulation clock controls"
-        title="Click to pause/resume or change simulation speed"
+        title={`${fullDate}, ${fullTime} BST — click to pause or change speed`}
         onClick={() => setOpen((v) => !v)}
       >
-        <Clock3 size={15} aria-hidden="true" />
+        <Clock3 size={14} aria-hidden="true" />
         <span className="clock-time">{time}</span>
-        <span className="clock-date">{date} · BST</span>
+        <span className="clock-date">{shortDate}</span>
         {paused ? (
           <span className="sim-badge sim-badge-paused">Paused</span>
         ) : speed > 1 ? (
-          <span className="sim-badge">Sim {speed}x</span>
+          <span className="sim-badge">{speed}x</span>
         ) : (
-          <span className="sim-badge sim-badge-live">1x Live</span>
+          <span className="sim-badge sim-badge-live">Live</span>
         )}
       </button>
 
@@ -101,7 +113,7 @@ export function DhakaClock() {
             ))}
           </div>
           <div className="clock-pop-foot">
-            <span className="small muted">{date}</span>
+            <span className="small muted">{fullDate} · {fullTime} BST</span>
             <button
               type="button"
               className="btn btn-ghost btn-small"
