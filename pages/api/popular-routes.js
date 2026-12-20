@@ -9,10 +9,10 @@ export default route({
     if (rows.length > 0) return { routes: rows };
 
     // Fallback when upcoming trips sit outside the real-time 30-day window (e.g., simulation clock jumped ahead):
-    // return all approved active routes grouped by origin → destination with their lowest approved fare.
+    // return all approved active routes grouped by origin → destination with exact `bk_popular_routes` field names.
     const perms = unwrap(await db()
       .from('route_permissions')
-      .select('origin, destination, approved_fare, approved_duration_min, vendor_id')
+      .select('route_id, origin, destination, approved_fare, approved_duration_min, vendor_id, routes(distance_km)')
       .eq('status', 'APPROVED'));
 
     const byKey = new Map();
@@ -22,29 +22,36 @@ export default route({
       if (!origin || !destination) continue;
       const k = `${origin.toLowerCase()}|${destination.toLowerCase()}`;
       const cur = byKey.get(k) || {
+        route_id: p.route_id || k,
         origin,
         destination,
-        min_fare: Infinity,
-        min_duration_min: Infinity,
-        trips: 0,
+        lowest_fare: Infinity,
+        duration_min: Infinity,
+        distance_km: 0,
+        upcoming_trips: 0,
         operators: new Set(),
       };
       const fare = Number(p.approved_fare || 0);
       const dur = Number(p.approved_duration_min || 0);
-      if (fare > 0 && fare < cur.min_fare) cur.min_fare = fare;
-      if (dur > 0 && dur < cur.min_duration_min) cur.min_duration_min = dur;
-      cur.trips += 1;
+      const rt = Array.isArray(p.routes) ? p.routes[0] : p.routes;
+      const dist = Number(rt?.distance_km || 0);
+      if (fare > 0 && fare < cur.lowest_fare) cur.lowest_fare = fare;
+      if (dur > 0 && dur < cur.duration_min) cur.duration_min = dur;
+      if (dist > 0 && !cur.distance_km) cur.distance_km = dist;
+      cur.upcoming_trips += 1;
       if (p.vendor_id) cur.operators.add(p.vendor_id);
       byKey.set(k, cur);
     }
 
     const fallback = [...byKey.values()]
       .map((r) => ({
+        route_id: r.route_id,
         origin: r.origin,
         destination: r.destination,
-        min_fare: Number.isFinite(r.min_fare) ? r.min_fare : 0,
-        min_duration_min: Number.isFinite(r.min_duration_min) ? r.min_duration_min : null,
-        trips: r.trips,
+        lowest_fare: Number.isFinite(r.lowest_fare) ? r.lowest_fare : 0,
+        duration_min: Number.isFinite(r.duration_min) ? r.duration_min : null,
+        distance_km: r.distance_km || 0,
+        upcoming_trips: r.upcoming_trips,
         operators: r.operators.size,
       }))
       .sort((a, b) => b.operators - a.operators || a.origin.localeCompare(b.origin) || a.destination.localeCompare(b.destination))
